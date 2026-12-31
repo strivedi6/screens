@@ -5,7 +5,7 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   let db = { screens: [], media: [], items: [], heartbeats: [], folders: [] };
-  let tab = 'screens', openScreen = null, openFolder = null, user = null, seq = 0;
+  let tab = 'screens', openScreen = null, openFolder = null, openSetting = null, user = null, seq = 0;
   const srcs = {};
 
   const buzz = () => navigator.vibrate && navigator.vibrate(10);
@@ -65,17 +65,45 @@
     if (!user) return;
     document.body.classList.add('in');
     $('#tabs').hidden = false;
-    $('#tabs').innerHTML = [['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
-      .map(([k, n]) => `<button data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${icons[k]}<span>${n}</span></button>`).join('');
-    $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openFolder = null; buzz(); render(); scrollTo(0, 0); });
-    const key = tab + (tab === 'screens' ? openScreen : '') + (tab === 'library' ? openFolder : '');
-    const app = $('#app'), same = app.dataset.key === key;
-    app.dataset.key = key;
+    if (!$('#tabs button')) {
+      $('#tabs').innerHTML = [['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
+        .map(([k, n]) => `<button data-tab="${k}">${icons[k]}<span>${n}</span></button>`).join('');
+      $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = openFolder = openSetting = null; buzz(); render(); });
+    }
+    $$('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
     ({ screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
-    if (same) $('.page', app).style.animation = 'none';
   }
 
-  function page(html) { $('#app').innerHTML = `<div class="page">${html}</div>`; return $('#app .page'); }
+  /* The top bar stays put and only the part below it scrolls. Pictures and videos already
+     on the phone are moved into the new page, so nothing reloads or flickers. */
+  const kept = new Map();
+  function page(html) {
+    const app = $('#app');
+    const key = [tab, openScreen, openFolder, openSetting].join('|');
+    const top = app.dataset.key === key ? $('.scroll', app)?.scrollTop || 0 : 0;
+    app.dataset.key = key;
+    const el = document.createElement('div');
+    el.className = 'page';
+    el.innerHTML = html;
+    const scroll = document.createElement('div');
+    scroll.className = 'scroll';
+    scroll.append(...[...el.childNodes].filter(n => !n.classList?.contains('topbar')));
+    el.append(scroll);
+    const used = new Map();
+    $$('img,video', el).forEach(node => {
+      const id = node.getAttribute('src') + '|' + node.className;
+      const n = used.get(id) || 0;
+      used.set(id, n + 1);
+      const list = kept.get(id) || kept.set(id, []).get(id);
+      if (list[n]) { list[n].style.cssText = node.style.cssText; node.replaceWith(list[n]); }
+      else list[n] = node;
+    });
+    app.replaceChildren(el);
+    scroll.scrollTop = top;
+    return el;
+  }
+  const wide = matchMedia('(min-width:760px)');
+  wide.addEventListener?.('change', () => user && render());
 
   /* A bar that stays at the top while the page scrolls. */
   const topbar = (title, right = '', left = '', below = '') => `<div class="topbar"><div class="navrow">${left}<h1>${title}</h1><span class="acts">${right}</span></div>${below}</div>`;
@@ -86,18 +114,37 @@
 
   function screensPage() {
     const list = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
-    const s = list.find(x => x.id === openScreen) || list[0];
+    const s = list.find(x => x.id === openScreen) || (wide.matches ? list[0] : undefined);
     openScreen = s ? s.id : null;
+    const pushAll = list.length > 1 ? '<div class="buttons"><button class="filled tinted" id="all">Push to All Screens</button></div>' : '';
+    const wireAll = p => {
+      const all = $('#all', p);
+      if (all) all.onclick = () => busy(all, async () => {
+        const t = token(false);
+        for (const x of list) await api.saveScreen({ ...x, reload_token: t });
+        await reload(); toast('Pushed to all screens');
+      });
+    };
     const add = '<button class="round" id="add" aria-label="Add screen">+</button>';
+    if (!s && list.length) {
+      const p = page(topbar('Screens', add) + `<div class="group">${list.map(x => `<button class="row screenrow" data-id="${x.id}">${shapeIcon(x)}<span class="grow"><b>${esc(x.name)}</b><span class="sub"><span class="dot ${online(x.id) ? 'on' : ''}"></span>${online(x.id) ? 'Online' : 'Offline'} · ${itemsOf(x.id).filter(i => isLive(i)).length} live</span></span><span class="chev">›</span></button>`).join('')}</div>${pushAll}`);
+      $$('[data-id]', p).forEach(b => b.onclick = () => { openScreen = b.dataset.id; buzz(); render(); });
+      $('#add', p).onclick = () => screenForm();
+      wireAll(p);
+      return;
+    }
     if (!s) {
       const p = page(topbar('Screens', add) + `<div class="empty"><b>No Screens</b>Add your first screen, then open the screen link on the display.<button class="filled" id="add2">Add Screen</button></div>`);
       $$('#add,#add2', p).forEach(b => b.onclick = () => screenForm());
       return;
     }
-    const strip = `<div class="screentabs" role="tablist">${list.map(x => `<button role="tab" data-id="${x.id}" aria-selected="${x.id === s.id}">${shapeIcon(x)}<span><i class="dot ${online(x.id) ? 'on' : ''}"></i>${esc(x.name)}</span></button>`).join('')}</div>`;
+    const strip = !wide.matches ? '' : `<div class="screentabs" role="tablist">${list.map(x => `<button role="tab" data-id="${x.id}" aria-selected="${x.id === s.id}">${shapeIcon(x)}<span><i class="dot ${online(x.id) ? 'on' : ''}"></i>${esc(x.name)}</span></button>`).join('')}</div>`;
     const items = itemsOf(s.id);
     const scrolled = $('.screentabs')?.scrollLeft || 0;
-    const p = page(topbar('Screens', `<button class="link" id="edit">Edit</button>${add}`, '', strip) + `
+    const bar = wide.matches
+      ? topbar('Screens', `<button class="link" id="edit">Edit</button>${add}`, '', strip)
+      : topbar(esc(s.name), '<button class="link" id="edit">Edit</button>', '<button class="link back" id="back" aria-label="Back to Screens">‹</button>');
+    const p = page(bar + `
       <p class="note status"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${ratio(s)}</p>
       <div class="buttons"><button class="filled" id="push">Push</button><button class="filled tinted" id="refresh">Refresh</button><button class="filled tinted" id="open">Preview</button></div>
       <h2>Playlist</h2>
@@ -106,22 +153,19 @@
         <span class="order"><button data-up aria-label="Move up" ${n ? '' : 'disabled'}>▲</button><button data-down aria-label="Move down" ${n < items.length - 1 ? '' : 'disabled'}>▼</button></span></div>`; }).join('')}
         <button class="row action" id="addc">Add Content</button></div>
       <p class="note">Changes reach the screen automatically. Push restarts the playlist. Refresh also downloads the files again, for a screen that looks stuck.</p>
-      ${list.length > 1 ? '<div class="buttons"><button class="filled tinted" id="all">Push to All Screens</button></div>' : ''}`);
-    const tabs = $('.screentabs', p);
-    tabs.scrollLeft = scrolled;
-    $$('button', tabs).forEach(b => b.onclick = () => { openScreen = b.dataset.id; buzz(); render(); scrollTo(0, 0); });
-    $('#add', p).onclick = () => screenForm();
+      ${wide.matches ? pushAll : ''}`);
+    if (wide.matches) {
+      const tabs = $('.screentabs', p);
+      tabs.scrollLeft = scrolled;
+      $$('button', tabs).forEach(b => b.onclick = () => { openScreen = b.dataset.id; buzz(); render(); });
+      $('#add', p).onclick = () => screenForm();
+      wireAll(p);
+    } else $('#back', p).onclick = () => { openScreen = null; buzz(); render(); };
     $('#edit', p).onclick = () => screenForm(s);
     $('#open', p).onclick = () => previewSheet(s);
     const send = (btn, refresh, done) => busy(btn, async () => { await api.saveScreen({ ...s, reload_token: token(refresh) }); await reload(); toast(online(s.id) ? done : 'Saved. The screen updates when it comes online.'); });
     $('#push', p).onclick = e => send(e.currentTarget, false, 'Pushed to ' + s.name);
     $('#refresh', p).onclick = e => send(e.currentTarget, true, 'Refreshing ' + s.name);
-    const all = $('#all', p);
-    if (all) all.onclick = () => busy(all, async () => {
-      const t = token(false);
-      for (const x of list) await api.saveScreen({ ...x, reload_token: t });
-      await reload(); toast('Pushed to all screens');
-    });
     $('#addc', p).onclick = () => addContent(s);
     $$('.row[data-item]', p).forEach((row, n) => {
       const i = items[n];
@@ -163,7 +207,7 @@
       : folders().length ? '' : `<div class="empty"><b>No Photos or Videos</b>Upload once, then use on any screen.<button class="filled" id="up2">Upload</button></div>`;
     const move = folder && db.media.some(m => m.folder_id !== folder.id) ? '<div class="buttons"><button class="filled tinted" id="movein">Move Files Here</button></div>' : '';
     const p = page(head + rows + (list.length ? tiles(list) : empty) + move);
-    const open = id => { openFolder = id; render(); scrollTo(0, 0); };
+    const open = id => { openFolder = id; render(); };
     $$('#up,#up2', p).forEach(b => b.onclick = () => pickFiles(null, openFolder));
     $$('[data-f]', p).forEach(b => b.onclick = () => open(b.dataset.f));
     $$('.tile', p).forEach(t => t.onclick = () => mediaSheet(media(t.dataset.id)));
@@ -249,30 +293,48 @@
 
   function settingsPage() {
     const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
-    const p = page(topbar('Settings') + `
-      <h2>Storage</h2><div class="group">
+    if (!api.isDemo && users === undefined) { users = null; loadUsers().catch(e => { users = undefined; toast(e.message); }); }
+    const sections = {
+      storage: ['Storage', `${mb(used)} of 1 GB used`],
+      link: ['Screen Link', 'For your TVs and displays'],
+      install: ['Install on Your Phone', 'iPhone, iPad and Android'],
+      ...(users ? { users: ['Users', `${users.length} ${users.length === 1 ? 'person' : 'people'}`] } : {}),
+      account: ['Account', user.email]
+    };
+    if (openSetting && !sections[openSetting]) openSetting = null;
+    if (!openSetting) {
+      const p = page(topbar('Settings') + `<div class="group">${Object.entries(sections).map(([k, [n, sub]]) => `<button class="row" data-sec="${k}"><span class="grow"><b>${n}</b><span class="sub">${esc(sub)}</span></span><span class="chev">›</span></button>`).join('')}</div>`);
+      $$('[data-sec]', p).forEach(b => b.onclick = () => { openSetting = b.dataset.sec; buzz(); render(); });
+      return;
+    }
+    const gone = expired();
+    const body = {
+      storage: () => `<div class="group">
         <div class="row storage"><span class="grow"><span class="bar" role="img" aria-label="${mb(used)} of ${mb(LIMIT)} used"><i style="width:${Math.min(100, used / LIMIT * 100)}%"></i></span>
           <span class="legend"><span><em class="dot used"></em>Used ${mb(used)}</span><span><em class="dot"></em>Free ${mb(Math.max(0, LIMIT - used))}</span></span>
-          <span class="sub">${count(db.media.length)} · ${(used / LIMIT * 100).toFixed(1)}% of 1 GB</span></span></div>
+          <span class="sub">${count(db.media.length)} · ${(used / LIMIT * 100).toFixed(1)}% of 1 GB</span></span></div></div>
+        <h2>Cleanup</h2><div class="group">
         <div class="row"><label for="auto" class="grow">Auto-delete unused files<span class="sub">After 7 days off every screen or expired</span></label><input id="auto" class="switch" type="checkbox" ${autoOn() ? 'checked' : ''}></div>
-        <button class="row ${expired().length ? 'destructive' : 'muted'}" id="clean" ${expired().length ? '' : 'disabled'}>${expired().length ? 'Delete ' + count(expired().length) + ' Now' : 'Nothing to Delete'}</button></div>
-      <p class="note">Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>
-      <h2>Screen link</h2><div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
-      <p class="note">Open this link on each display and choose its name.</p>
-      <h2>Install on your phone</h2><div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>
-      ${users ? `<h2>Users</h2><div class="group">${users.map(u => `<div class="row"><span class="grow"><b>${esc(u.email)}</b><span class="sub">${u.can_manage_users ? 'Manages users' : 'Editor'}</span></span>${u.can_manage_users ? '' : `<button class="link remove" data-user="${esc(u.email)}">Remove</button>`}</div>`).join('')}<button class="row action" id="adduser">Add User</button></div>` : ''}
-      <h2>Account</h2><div class="group"><div class="row"><span class="grow">${esc(user.email)}</span></div>${api.isDemo ? '' : '<button class="row destructive" id="out">Sign Out</button>'}</div>
-      ${api.isDemo ? '<p class="note warn">Demo mode: content stays in this browser only. Fill in config.js to connect your screens (see README).</p>' : ''}`);
-    $('#copy', p).onclick = () => copy(playerLink());
-    if (!api.isDemo && users === undefined) { users = null; loadUsers().catch(e => { users = undefined; toast(e.message); }); }
+        <button class="row ${gone.length ? 'destructive' : 'muted'}" id="clean" ${gone.length ? '' : 'disabled'}>${gone.length ? 'Delete ' + count(gone.length) + ' Now' : 'Nothing to Delete'}</button></div>
+        <p class="note">Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>`,
+      link: () => `<div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
+        <p class="note">Open this link on each display and choose its name.</p>`,
+      install: () => `<div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>`,
+      users: () => `<div class="group">${users.map(u => `<div class="row"><span class="grow"><b>${esc(u.email)}</b><span class="sub">${u.can_manage_users ? 'Manages users' : 'Editor'}</span></span>${u.can_manage_users ? '' : `<button class="link remove" data-user="${esc(u.email)}">Remove</button>`}</div>`).join('')}<button class="row action" id="adduser">Add User</button></div>`,
+      account: () => `<div class="group"><div class="row"><span class="grow">${esc(user.email)}</span></div>${api.isDemo ? '' : '<button class="row destructive" id="out">Sign Out</button>'}</div>
+        ${api.isDemo ? '<p class="note warn">Demo mode: content stays in this browser only. Fill in config.js to connect your screens (see README).</p>' : ''}`
+    };
+    const p = page(topbar(sections[openSetting][0], '', '<button class="link back" id="back" aria-label="Back to Settings">‹</button>') + body[openSetting]());
+    $('#back', p).onclick = () => { openSetting = null; buzz(); render(); };
+    if ($('#copy', p)) $('#copy', p).onclick = () => copy(playerLink());
     if ($('#adduser', p)) $('#adduser', p).onclick = userForm;
     $$('[data-user]', p).forEach(b => b.onclick = () => confirmSheet('Remove User', `${b.dataset.user} will lose access and their account will be deleted.`, 'Remove User', async () => { await api.manageUsers({ action: 'remove', email: b.dataset.user }); await loadUsers(); }));
     const confirmDelete = (title, after) => {
       const list = expired();
       confirmSheet(title, `${list.map(m => m.name).join(', ')} will be permanently deleted.`, 'Delete ' + count(list.length), async () => { if (after) after(); await cleanup(list); render(); });
     };
-    $('#clean', p).onclick = () => confirmDelete('Delete Unused Files');
-    $('#auto', p).onchange = e => {
+    if ($('#clean', p)) $('#clean', p).onclick = () => confirmDelete('Delete Unused Files');
+    if ($('#auto', p)) $('#auto', p).onchange = e => {
       if (!e.target.checked) return setAuto(false);
       if (!expired().length) { setAuto(true); return toast('Auto-delete is on'); }
       e.target.checked = false;
