@@ -12,6 +12,21 @@
 <link rel="stylesheet" href="screen.css">
 </head>
 <body>
+<div id="boot">Starting screen…</div>
+<script>
+// Plain old JavaScript on purpose: it must run even where the player cannot.
+window.onerror = function (msg) {
+  var b = document.getElementById('boot');
+  if (b) b.textContent = 'This screen could not start: ' + msg + ' | ' + navigator.userAgent;
+};
+setTimeout(function () {
+  var b = document.getElementById('boot');
+  if (b && b.textContent === 'Starting screen…') b.textContent = 'Still starting. Check the internet connection. | ' + navigator.userAgent;
+}, 20000);
+if (!window.globalThis) window.globalThis = window;
+if (!Object.fromEntries) Object.fromEntries = function (a) { var o = {}; Array.from(a).forEach(function (p) { o[p[0]] = p[1]; }); return o; };
+if (!Promise.prototype.finally) Promise.prototype.finally = function (f) { return this.then(function (v) { f(); return v; }, function (e) { f(); throw e; }); };
+</script>
 <main id="picker" hidden>
   <div class="box">
     <h1>Which screen is this?</h1>

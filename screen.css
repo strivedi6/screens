@@ -2,8 +2,9 @@
 [hidden]{display:none!important}
 html,body{height:100%;background:#000;color:#fff;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 body.playing{cursor:none}body.playing.show-controls{cursor:default}
+#boot{position:fixed;top:45%;left:0;width:100%;padding:0 24px;text-align:center;color:#8e8e93;font-size:20px}
 #picker{height:100%;overflow:auto;display:flex;padding:24px}
-.box{width:min(440px,100%);margin:auto;text-align:center}
+.box{width:100%;max-width:440px;margin:auto;text-align:center}
 h1{font-size:34px;font-weight:700;letter-spacing:.2px}
 .box p{color:#8e8e93;margin:8px 0 20px;font-size:17px}
 input{width:100%;font:inherit;font-size:17px;background:#1c1c1e;color:#fff;border:0;border-radius:12px;padding:14px 16px;margin-bottom:12px}
@@ -13,9 +14,9 @@ input{width:100%;font:inherit;font-size:17px;background:#1c1c1e;color:#fff;borde
 .list small{color:#8e8e93;font-size:15px}
 .box .foot{font-size:13px;margin-top:14px}
 #stage{position:fixed;left:50%;top:50%;transform-origin:center;overflow:hidden;background:#000}
-.layer{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .6s ease}
+.layer{position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;transition:opacity .6s ease}
 .layer.on{opacity:1}
-#idle{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#48484a;font-size:24px;text-align:center;padding:24px}
+#idle{position:absolute;top:0;left:0;width:100%;height:100%;white-space:pre-line;display:flex;align-items:center;justify-content:center;color:#8e8e93;font-size:24px;text-align:center;padding:24px}
 #controls{position:fixed;left:50%;bottom:max(24px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:rgba(40,40,42,.82);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:16px;padding:10px 12px;white-space:nowrap;z-index:5}
 #controls span{padding:0 8px;font-weight:600}
 #controls button{font:inherit;font-size:15px;color:#fff;background:#0a84ff;border:0;border-radius:10px;padding:10px 14px;cursor:pointer}
