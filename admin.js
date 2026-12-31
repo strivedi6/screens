@@ -271,6 +271,35 @@
     const out = $('#out', p); if (out) out.onclick = () => busy(out, async () => { await api.signOut(); location.reload(); });
   }
 
+  /* ---------- justified thumbnails: every row fills the width, every file keeps its shape ---------- */
+  function justify() {
+    $$('.tiles').forEach(box => {
+      const list = $$('.tile', box), W = box.clientWidth, GAP = 6;
+      if (!W || !list.length) return;
+      const target = W < 600 ? 140 : 170;
+      const ar = t => +t.style.getPropertyValue('--ar') || 1;
+      const height = row => (W - GAP * (row.length - 1)) / row.reduce((s, t) => s + ar(t), 0);
+      const rows = [];
+      let row = [];
+      for (const t of list) { row.push(t); if (height(row) <= target) { rows.push(row); row = []; } }
+      if (row.length) {
+        if (rows.length && height(row) > target * 1.4) rows[rows.length - 1].push(...row);
+        else rows.push(row);
+      }
+      for (const r of rows) {
+        const h = height(r);
+        let left = W - GAP * (r.length - 1);
+        r.forEach((t, n) => {
+          const w = n === r.length - 1 ? left : Math.floor(h * ar(t));
+          left -= w;
+          t.style.width = w + 'px'; t.style.height = Math.round(h) + 'px';
+        });
+      }
+    });
+  }
+  new MutationObserver(justify).observe(document.body, { childList: true, subtree: true });
+  addEventListener('resize', justify);
+
   /* ---------- sheets ---------- */
   function sheet(title, html) {
     const el = document.createElement('div');
