@@ -25,7 +25,7 @@ Deno.serve(async (req) => {
   const { data: admins } = await sb.from('admins').select('email');
   if (!admins?.some((a) => a.email.toLowerCase() === me)) return reply({ error: 'Admins only' }, 403);
 
-  const token = Deno.env.get('USAGE_TOKEN');
+  const token = (Deno.env.get('USAGE_TOKEN') ?? '').trim().replace(/^["']+|["']+$/g, '');
   if (!token) return reply({ setup: true });
   const headers = { Authorization: 'Bearer ' + token };
   const now = new Date();
@@ -36,8 +36,15 @@ Deno.serve(async (req) => {
     fetch(`${API}/organizations/${ORG}/usage/meters/egress?${query}`, { headers }),
     fetch(`${API}/public/usage-meter-catalog`, { headers }),
   ]);
-  if (usage.status === 401 || usage.status === 403) return reply({ error: 'The usage token was refused. Check its permission and expiry.' });
-  if (!usage.ok) return reply({ error: `Supabase usage is unavailable (${usage.status}).` });
+  if (!usage.ok) {
+    // Supabase's own reason, with anything that looks like a token removed
+    const why = (await usage.text()).replace(/sbp_[A-Za-z0-9_]+/g, '[token]').slice(0, 300);
+    console.log('usage refused', usage.status, why);
+    const hint = !token.startsWith('sbp_') ? ' The saved USAGE_TOKEN does not start with sbp_, so it is not the token value.'
+      : usage.status === 401 ? ' The token is not valid. It may be copied incompletely or expired.'
+      : usage.status === 403 ? ' The token is valid but lacks access to this organization or permission.' : '';
+    return reply({ error: `Supabase refused the request (${usage.status}).${hint} Supabase says: ${why}` });
+  }
   const attributes = (await usage.json())?.data?.attributes;
   const meta = catalog.ok
     ? (await catalog.json())?.data?.find((m: { id: string }) => m.id === 'egress')?.attributes
