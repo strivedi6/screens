@@ -67,6 +67,7 @@ grant select on public.screens, public.media, public.items to anon, authenticate
 grant insert, update, delete on public.screens, public.media, public.items to authenticated;
 grant select on public.heartbeats to authenticated;
 grant execute on function public.screen_heartbeat(uuid) to anon, authenticated;
+revoke execute on function public.is_admin() from public, anon;
 grant execute on function public.is_admin() to authenticated;
 
 do $$ declare t text; begin
