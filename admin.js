@@ -4,7 +4,9 @@
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-  let db = { screens: [], media: [], items: [], heartbeats: [], folders: [] };
+  let db = { screens: [], media: [], items: [], heartbeats: [], folders: [], sections: [] };
+  let openSection = null;
+  const closed = new Set((() => { try { return JSON.parse(localStorage.getItem('sg-closed')) || []; } catch { return []; } })());
   let lastSync = null, syncError = false;
   let tab = 'home', openScreen = null, openFolder = null, openSetting = null, user = null, seq = 0;
   const srcs = {};
@@ -124,6 +126,77 @@
   const clock = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   const go = (to, screen = null) => { tab = to; openScreen = screen; openFolder = openSetting = null; buzz(); render(); };
 
+  /* ---------- screen sections (a hotel, a floor) ---------- */
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+  const allScreens = () => db.screens.slice().sort(byName);
+  const sections = () => (db.sections || []).slice().sort(byName);
+  const sectionOf = s => sections().find(x => x.id === s.section_id);
+  function grouped() {
+    const list = allScreens();
+    if (!sections().length) return [{ sec: null, name: '', screens: list }];
+    const out = sections().map(sec => ({ sec, name: sec.name, screens: list.filter(s => s.section_id === sec.id) }));
+    const rest = list.filter(s => !sectionOf(s));
+    if (rest.length) out.push({ sec: null, name: 'Not in a section', screens: rest });
+    return out;
+  }
+  const plural = n => n + (n === 1 ? ' screen' : ' screens');
+
+  async function push(screens, message) {
+    const t = token(false);
+    for (const x of screens) await api.saveScreen({ ...x, reload_token: t });
+    await reload(); toast(message);
+  }
+
+  function sectionForm(sec) {
+    const el = sheet(sec ? 'Rename Section' : 'New Section', `
+      <div class="group"><div class="row"><input id="sname" type="text" placeholder="e.g. DXBAI · Floor 1" aria-label="Section name" maxlength="40" value="${esc(sec?.name)}"></div></div>
+      <button class="filled" id="save">${sec ? 'Save' : 'Create Section'}</button>`);
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      const name = $('#sname', el).value.trim();
+      if (!name) throw new Error('Enter a section name');
+      const row = await api.saveSection({ ...(sec || {}), name });
+      el.close(); await reload();
+      if (!sec && db.screens.length) chooseScreens(row);
+    });
+  }
+
+  function chooseScreens(sec) {
+    const list = allScreens();
+    const el = sheet(sec.name, `<div class="group"><button class="row action" id="every">Select All</button></div>
+      <h2>Screens in this section</h2><div class="group">${list.map(s => pickRow(s, s.section_id === sec.id, s.section_id === sec.id ? ratio(s) : sectionOf(s) ? 'In ' + sectionOf(s).name : ratio(s))).join('')}</div>
+      <button class="filled" id="save">Save</button>`);
+    wirePicks(el);
+    $('#every', el).onclick = () => { const on = $$('[data-s]', el).some(b => b.getAttribute('aria-pressed') !== 'true'); $$('[data-s]', el).forEach(b => setPick(b, on)); buzz(); };
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      const ids = picked(el);
+      await api.setSection(list.filter(s => ids.includes(s.id) && s.section_id !== sec.id).map(s => s.id), sec.id);
+      await api.setSection(list.filter(s => !ids.includes(s.id) && s.section_id === sec.id).map(s => s.id), null);
+      el.close(); await reload(); toast('Saved ' + sec.name);
+    });
+  }
+
+  function manageSection(sec) {
+    const list = allScreens().filter(s => s.section_id === sec.id);
+    const el = sheet(sec.name, `<div class="group"><button class="row action" id="members">Add or Remove Screens</button>
+      ${list.length ? '<button class="row action" id="pushsec">Push to This Section</button>' : ''}<button class="row action" id="rename">Rename</button></div>
+      <div class="group" style="margin-top:12px"><button class="row destructive" id="del">Delete Section</button></div>`);
+    $('#members', el).onclick = () => { el.close(); chooseScreens(sec); };
+    $('#rename', el).onclick = () => { el.close(); sectionForm(sec); };
+    if (list.length) $('#pushsec', el).onclick = e => busy(e.currentTarget, async () => { await push(list, 'Pushed to ' + sec.name); el.close(); });
+    $('#del', el).onclick = () => confirmSheet('Delete Section', `“${sec.name}” will be removed. Its screens and their content stay.`, 'Delete Section', async () => { await api.deleteSection(sec.id); openSection = null; el.close(); await reload(); });
+  }
+
+  /* Tick lists of screens, grouped by section with a select-all per section. */
+  const pickRow = (s, on, sub) => `<button class="row" data-s="${s.id}" aria-pressed="${!!on}"><span class="check">${on ? '✓' : ''}</span><span class="grow"><b>${esc(s.name)}</b><span class="sub">${esc(sub)}</span></span></button>`;
+  const setPick = (b, on) => { b.setAttribute('aria-pressed', on); $('.check', b).textContent = on ? '✓' : ''; };
+  const picked = el => $$('[data-s][aria-pressed=true]', el).map(b => b.dataset.s);
+  const wirePicks = el => $$('[data-s]', el).forEach(b => b.onclick = () => { setPick(b, b.getAttribute('aria-pressed') !== 'true'); buzz(); });
+  const groupedPicks = () => grouped().filter(g => g.screens.length).map(g => `<div class="pickgroup">${g.name ? `<div class="sechead"><span class="grow">${esc(g.name)}</span><button type="button" class="link" data-all>Select all</button></div>` : ''}<div class="group">${g.screens.map(s => pickRow(s, false, ratio(s))).join('')}</div></div>`).join('');
+  const wireGroupedPicks = el => {
+    wirePicks(el);
+    $$('[data-all]', el).forEach(a => a.onclick = () => { const rows = $$('[data-s]', a.closest('.pickgroup')); const on = rows.some(b => b.getAttribute('aria-pressed') !== 'true'); rows.forEach(b => setPick(b, on)); buzz(); });
+  };
+
   /* Everything that needs a person, worst first. */
   function problems(screens, used) {
     const out = [];
@@ -143,12 +216,24 @@
     }
     return out;
   }
+  /* With many screens, four or more of the same problem become one line. */
+  function summed(list) {
+    const kinds = [[' is offline', 'screens are offline'], [' has nothing to show', 'screens have nothing to show'], [' content ends soon', 'screens have content ending soon']];
+    let out = list;
+    for (const [end, many] of kinds) {
+      const same = out.filter(a => a.screen && a.title.endsWith(end));
+      if (same.length < 4) continue;
+      const one = { bad: same[0].bad, title: same.length + ' ' + many, text: same.slice(0, 3).map(a => a.title.slice(0, -end.length)).join(', ') + ' and ' + (same.length - 3) + ' more', screen: null };
+      out = out.flatMap(a => a === same[0] ? [one] : same.includes(a) ? [] : [a]);
+    }
+    return out;
+  }
 
   function homePage() {
     const screens = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
     const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
     const up = screens.filter(s => online(s.id)).length;
-    const alerts = problems(screens, used);
+    const alerts = summed(problems(screens, used));
     const h = new Date().getHours();
     const hello = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
     const offline = screens.length - up;
@@ -183,27 +268,37 @@
     $('#qadd', p).onclick = () => {
       if (!screens.length) { go('screens'); return screenForm(); }
       if (screens.length === 1) return addContent(screens[0]);
-      const el = sheet('Add Content To', `<div class="group">${screens.map(s => `<button class="row screenrow" data-s="${s.id}">${shapeIcon(s)}<span class="grow"><b>${esc(s.name)}</b><span class="sub">${ratio(s)}</span></span><span class="chev">›</span></button>`).join('')}</div>`);
+      const el = sheet('Add Content To', grouped().filter(g => g.screens.length).map(g => `${g.name ? `<h2>${esc(g.name)}</h2>` : ''}<div class="group">${g.screens.map(s => `<button class="row screenrow" data-s="${s.id}">${shapeIcon(s)}<span class="grow"><b>${esc(s.name)}</b><span class="sub">${ratio(s)}</span></span><span class="chev">›</span></button>`).join('')}</div>`).join(''));
       $$('[data-s]', el).forEach(b => b.onclick = () => { el.close(); addContent(screens.find(s => s.id === b.dataset.s)); });
     };
   }
 
   function screensPage() {
-    const list = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
-    const s = list.find(x => x.id === openScreen) || (wide.matches ? list[0] : undefined);
+    const list = allScreens();
+    if (!sections().some(x => x.id === openSection)) openSection = null;
+    const shown = wide.matches && openSection && list.some(x => x.section_id === openSection) ? list.filter(x => x.section_id === openSection) : list;
+    const s = shown.find(x => x.id === openScreen) || (wide.matches ? shown[0] : list.find(x => x.id === openScreen));
     openScreen = s ? s.id : null;
     const pushAll = list.length > 1 ? '<div class="buttons"><button class="filled tinted" id="all">Push to All Screens</button></div>' : '';
     const wireAll = p => {
       const all = $('#all', p);
-      if (all) all.onclick = () => busy(all, async () => {
-        const t = token(false);
-        for (const x of list) await api.saveScreen({ ...x, reload_token: t });
-        await reload(); toast('Pushed to all screens');
-      });
+      if (all) all.onclick = () => busy(all, () => push(list, 'Pushed to all screens'));
     };
     const add = '<button class="round" id="add" aria-label="Add screen">+</button>';
-    if (!s && list.length) {
-      const p = page(topbar('Screens', add) + `<div class="group">${list.map(x => `<button class="row screenrow" data-id="${x.id}">${shapeIcon(x)}<span class="grow"><b>${esc(x.name)}</b><span class="sub"><span class="dot ${online(x.id) ? 'on' : ''}"></span>${online(x.id) ? 'Online' : 'Offline'} · ${itemsOf(x.id).filter(i => isLive(i)).length} live</span></span><span class="chev">›</span></button>`).join('')}</div>${pushAll}`);
+    const newSec = '<button class="link" id="newsec">New Section</button>';
+    if (!s && (list.length || sections().length)) {
+      const row = x => `<button class="row screenrow" data-id="${x.id}">${shapeIcon(x)}<span class="grow"><b>${esc(x.name)}</b><span class="sub"><span class="dot ${online(x.id) ? 'on' : ''}"></span>${online(x.id) ? 'Online' : 'Offline'} · ${itemsOf(x.id).filter(i => isLive(i)).length} live</span></span><span class="chev">›</span></button>`;
+      const body = grouped().map(g => {
+        const key = g.sec ? g.sec.id : 'none', shut = closed.has(key);
+        const head = g.name ? `<div class="sechead"><button class="grow" data-fold="${key}" aria-expanded="${!shut}"><i>${shut ? '▸' : '▾'}</i><span><b>${esc(g.name)}</b><span class="sub">${plural(g.screens.length)} · ${g.screens.filter(x => online(x.id)).length} online</span></span></button>${g.sec ? `<button class="link" data-manage="${key}">Manage</button>` : ''}</div>` : '';
+        const rows = shut ? '' : g.screens.length ? `<div class="group">${g.screens.map(row).join('')}</div>` : `<div class="group"><button class="row action" data-fill="${key}">Add Screens</button></div>`;
+        return head + rows;
+      }).join('');
+      const p = page(topbar('Screens', newSec + add) + body + pushAll);
+      $('#newsec', p).onclick = () => sectionForm();
+      $$('[data-fold]', p).forEach(b => b.onclick = () => { const k = b.dataset.fold; closed.has(k) ? closed.delete(k) : closed.add(k); try { localStorage.setItem('sg-closed', JSON.stringify([...closed])); } catch {} buzz(); render(); });
+      $$('[data-manage]', p).forEach(b => b.onclick = () => manageSection(sections().find(x => x.id === b.dataset.manage)));
+      $$('[data-fill]', p).forEach(b => b.onclick = () => db.screens.length ? chooseScreens(sections().find(x => x.id === b.dataset.fill)) : screenForm());
       $$('[data-id]', p).forEach(b => b.onclick = () => { openScreen = b.dataset.id; buzz(); render(); });
       $('#add', p).onclick = () => screenForm();
       wireAll(p);
@@ -214,11 +309,12 @@
       $$('#add,#add2', p).forEach(b => b.onclick = () => screenForm());
       return;
     }
-    const strip = !wide.matches ? '' : `<div class="screentabs" role="tablist">${list.map(x => `<button role="tab" data-id="${x.id}" aria-selected="${x.id === s.id}">${shapeIcon(x)}<span><i class="dot ${online(x.id) ? 'on' : ''}"></i>${esc(x.name)}</span></button>`).join('')}</div>`;
+    const chips = !wide.matches || !sections().length ? '' : `<div class="chips"><button data-sec="" aria-pressed="${!openSection}">All</button>${sections().map(x => `<button data-sec="${x.id}" aria-pressed="${x.id === openSection}">${esc(x.name)}</button>`).join('')}${openSection ? '<button class="link" id="manage">Manage</button>' : ''}</div>`;
+    const strip = !wide.matches ? '' : chips + `<div class="screentabs" role="tablist">${shown.map(x => `<button role="tab" data-id="${x.id}" aria-selected="${x.id === s.id}">${shapeIcon(x)}<span><i class="dot ${online(x.id) ? 'on' : ''}"></i>${esc(x.name)}</span></button>`).join('')}</div>`;
     const items = itemsOf(s.id);
     const scrolled = $('.screentabs')?.scrollLeft || 0;
     const bar = wide.matches
-      ? topbar('Screens', `<button class="link" id="edit">Edit</button>${add}`, '', strip)
+      ? topbar('Screens', `${newSec}<button class="link" id="edit">Edit</button>${add}`, '', strip)
       : topbar(esc(s.name), '<button class="link" id="edit">Edit</button>', '<button class="link back" id="back" aria-label="Back to Screens">‹</button>');
     const p = page(bar + `
       <p class="note status"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${ratio(s)}</p>
@@ -235,6 +331,13 @@
       tabs.scrollLeft = scrolled;
       $$('button', tabs).forEach(b => b.onclick = () => { openScreen = b.dataset.id; buzz(); render(); });
       $('#add', p).onclick = () => screenForm();
+      $('#newsec', p).onclick = () => sectionForm();
+      $$('.chips [data-sec]', p).forEach(b => b.onclick = () => {
+        const sec = sections().find(x => x.id === b.dataset.sec);
+        if (sec && !db.screens.some(x => x.section_id === sec.id)) return manageSection(sec);
+        openSection = sec ? sec.id : null; buzz(); render();
+      });
+      if ($('#manage', p)) $('#manage', p).onclick = () => manageSection(sections().find(x => x.id === openSection));
       wireAll(p);
     } else $('#back', p).onclick = () => { openScreen = null; buzz(); render(); };
     $('#edit', p).onclick = () => screenForm(s);
@@ -473,6 +576,7 @@
   function screenForm(s) {
     const el = sheet(s ? 'Edit Screen' : 'New Screen', `
       <div class="group"><div class="row"><input id="name" type="text" placeholder="Screen name, e.g. Lobby TV" aria-label="Screen name" maxlength="40" value="${esc(s?.name)}"></div></div>
+      ${sections().length ? `<div class="group" style="margin-top:12px"><div class="row"><label for="insec">Section</label><select id="insec"><option value="">None</option>${sections().map(x => `<option value="${x.id}" ${x.id === (s ? s.section_id : openSection) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div></div>` : ''}
       <h2>Orientation</h2>${segment('orient', [['landscape', 'Horizontal 16:9'], ['portrait', 'Vertical 9:16']], s?.orientation || 'landscape')}
       <h2>Rotate picture</h2>${segment('rot', [['0', 'None'], ['90', '90° right'], ['270', '90° left']], String(s?.rotation || 0))}
       <p class="note">Use rotation only if a TV is mounted vertically but its player still shows a horizontal picture.</p>
@@ -483,7 +587,7 @@
     $('#save', el).onclick = e => busy(e.currentTarget, async () => {
       const name = $('#name', el).value.trim();
       if (!name) throw new Error('Enter a screen name');
-      const row = await api.saveScreen({ ...(s || {}), name, orientation: orient(), rotation: +rot() });
+      const row = await api.saveScreen({ ...(s || {}), name, orientation: orient(), rotation: +rot(), ...($('#insec', el) ? { section_id: $('#insec', el).value || null } : {}) });
       el.close(); openScreen = row.id; await reload();
     });
     if (s) $('#del', el).onclick = () => confirmSheet('Delete Screen', `“${s.name}” and its playlist will be removed. Files stay in the library.`, 'Delete Screen', async () => { await api.deleteScreen(s.id); openScreen = null; el.close(); await reload(); });
@@ -572,11 +676,11 @@
     const el = sheet('File', `${m.type === 'video' ? `<video class="preview" src="${esc(srcs[m.id])}" controls muted playsinline></video>` : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
       <p class="note">${esc(m.name)} · ${m.width}×${m.height} · ${(m.size / 1048576).toFixed(1)} MB</p>
       ${folders().length ? `<div class="group" style="margin-top:12px"><div class="row"><label for="folder">Folder</label><select id="folder"><option value="">None</option>${folders().map(f => `<option value="${f.id}" ${f.id === m.folder_id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div></div>` : ''}
-      ${screens.length ? `<h2>Add to screens</h2><div class="group">${screens.map(s => `<button class="row" data-s="${s.id}" aria-pressed="false"><span class="check"></span><span class="grow"><b>${esc(s.name)}</b><span class="sub">${ratio(s)}</span></span></button>`).join('')}</div>${scheduleHTML(blank())}<button class="filled" id="save">Add to Screens</button>` : '<p class="note">Add a screen first.</p>'}
+      ${screens.length ? `<h2>Add to screens</h2>${groupedPicks()}${scheduleHTML(blank())}<button class="filled" id="save">Add to Screens</button>` : '<p class="note">Add a screen first.</p>'}
       <div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete from Library</button></div>`);
     const move = $('#folder', el);
     if (move) move.onchange = async () => { try { await api.moveMedia([m.id], move.value || null); await reload(); m = media(m.id) || m; toast('Moved'); } catch (e) { toast(e.message); } };
-    $$('[data-s]', el).forEach(b => b.onclick = () => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); $('.check', b).textContent = on ? '✓' : ''; buzz(); });
+    wireGroupedPicks(el);
     if (screens.length) {
       const read = wireSchedule(el);
       $('#save', el).onclick = e => busy(e.currentTarget, async () => {

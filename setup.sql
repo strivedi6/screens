@@ -135,3 +135,25 @@ drop policy if exists signage_media_admin on storage.objects;
 create policy signage_media_admin on storage.objects for all to authenticated
   using (bucket_id = 'media' and public.is_admin())
   with check (bucket_id = 'media' and public.is_admin());
+
+-- screen sections (a hotel, a floor)
+create table if not exists public.sections (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists sections_name_key on public.sections (lower(name));
+alter table public.screens add column if not exists section_id uuid references public.sections(id) on delete set null;
+alter table public.sections enable row level security;
+revoke all on public.sections from anon;
+grant select on public.sections to anon, authenticated;
+grant insert, update, delete on public.sections to authenticated;
+drop policy if exists read_all on public.sections;
+create policy read_all on public.sections for select to anon, authenticated using (true);
+drop policy if exists admin_write on public.sections;
+create policy admin_write on public.sections for all to authenticated using (public.is_admin()) with check (public.is_admin());
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='sections') then
+    alter publication supabase_realtime add table public.sections;
+  end if;
+end $$;

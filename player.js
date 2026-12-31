@@ -290,9 +290,21 @@
   }
   function renderList() {
     const q = $("q").value.trim().toLowerCase();
-    const list = data.screens.filter((s) => s.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    const secName = (s) => {
+      const x = (data.sections || []).filter((c) => c.id === s.section_id)[0];
+      return x ? x.name : "";
+    };
+    const byName = (a, b) => a.localeCompare(b, void 0, { numeric: true });
+    const list = data.screens.filter((s) => (s.name + " " + secName(s)).toLowerCase().includes(q)).sort((a, b) => (!secName(a) - !secName(b)) || byName(secName(a), secName(b)) || byName(a.name, b.name));
     $("list").innerHTML = "";
+    let last = "";
     list.forEach((s) => {
+      const sec = secName(s) || ((data.sections || []).length ? "Other screens" : "");
+      if (sec !== last) {
+        const h = document.createElement("h2");
+        h.textContent = last = sec;
+        $("list").appendChild(h);
+      }
       const b = document.createElement("button");
       const n = document.createElement("span");
       n.textContent = s.name;

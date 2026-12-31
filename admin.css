@@ -18,6 +18,14 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
 .alert i{flex:none;width:24px;height:24px;border-radius:50%;background:var(--orange);color:#fff;font-style:normal;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center}
 .alert.bad i{background:var(--red)}
 .strip{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.sechead{display:flex;align-items:center;gap:8px;margin:18px 4px 7px}
+.sechead .grow{display:flex;align-items:center;gap:8px;text-align:left;min-width:0;min-height:36px}
+.sechead i{font-style:normal;color:var(--sec);width:14px}
+.sechead .link{flex:none;font-size:15px}
+.chips{display:flex;gap:6px;overflow-x:auto;align-items:center;padding:4px 0;scrollbar-width:none}
+.chips button{flex:none;padding:5px 12px;border-radius:999px;background:var(--fill);font-size:13px}
+.chips button[aria-pressed=true]{background:var(--blue);color:#fff}
+.chips button.link{background:none;color:var(--blue)}
 .page{height:100%;display:flex;flex-direction:column}
 .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:4px max(16px,calc((100% - 888px)/2)) calc(110px + env(safe-area-inset-bottom))}
 .topbar{flex:none;padding:calc(6px + env(safe-area-inset-top)) max(16px,calc((100% - 888px)/2)) 8px;background:var(--bg)}

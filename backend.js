@@ -24,8 +24,8 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
   function demo() {
     let dbp;
     const db = () => dbp || (dbp = new Promise((ok, no) => {
-      const r = indexedDB.open("signage-demo", 2);
-      r.onupgradeneeded = () => ["screens", "media", "items", "blobs", "heartbeats", "folders"].forEach((s) => r.result.objectStoreNames.contains(s) || r.result.createObjectStore(s, { keyPath: s === "heartbeats" ? "screen_id" : "id" }));
+      const r = indexedDB.open("signage-demo", 3);
+      r.onupgradeneeded = () => ["screens", "media", "items", "blobs", "heartbeats", "folders", "sections"].forEach((s) => r.result.objectStoreNames.contains(s) || r.result.createObjectStore(s, { keyPath: s === "heartbeats" ? "screen_id" : "id" }));
       r.onsuccess = () => ok(r.result);
       r.onerror = () => no(r.error);
     }));
@@ -55,7 +55,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       async load() {
         const [screens, media, items, heartbeats, folders] = await Promise.all([all("screens"), all("media"), all("items"), all("heartbeats"), all("folders")]);
-        return { screens, media, items, heartbeats, folders };
+        return { screens, media, items, heartbeats, folders, sections: await all("sections") };
       },
       async saveScreen(s) {
         const list = await all("screens");
@@ -77,6 +77,23 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       async deleteItem(id) {
         await del("items", id);
+        ping();
+      },
+      async saveSection(f) {
+        const list = await all("sections");
+        if (list.some((x) => x.id !== f.id && x.name.toLowerCase() === f.name.toLowerCase())) throw new Error("A section with this name already exists.");
+        const row = Object.assign({ created_at: new Date().toISOString() }, f, { id: f.id || uid() });
+        await put("sections", row);
+        ping();
+        return row;
+      },
+      async deleteSection(id) {
+        for (const s of await all("screens")) if (s.section_id === id) await put("screens", Object.assign({}, s, { section_id: null }));
+        await del("sections", id);
+        ping();
+      },
+      async setSection(ids, section_id) {
+        for (const s of await all("screens")) if (ids.includes(s.id)) await put("screens", Object.assign({}, s, { section_id }));
         ping();
       },
       async saveFolder(f) {
@@ -151,7 +168,8 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         const [screens, media, items] = await Promise.all(["screens", "media", "items"].map(async (t) => check(await sb.from(t).select("*").limit(1e3))));
         const heartbeats = admin ? check(await sb.from("heartbeats").select("*")) : [];
         const folders = admin ? (await sb.from("folders").select("*")).data : [];
-        return { screens, media, items, heartbeats, folders };
+        const sections = (await sb.from("sections").select("*")).data || [];
+        return { screens, media, items, heartbeats, folders, sections };
       },
       async saveScreen(s) {
         return changed(await sb.from("screens").upsert(__spreadProps(__spreadValues({}, s), { id: s.id || uid() })).select())[0];
@@ -175,6 +193,17 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         }
         if (data.error) throw new Error(data.error);
         return data;
+      },
+      async saveSection(f) {
+        const r = await sb.from("sections").upsert(Object.assign({}, f, { id: f.id || uid() })).select();
+        if (r.error && r.error.code === "23505") throw new Error("A section with this name already exists.");
+        return changed(r)[0];
+      },
+      async deleteSection(id) {
+        changed(await sb.from("sections").delete().eq("id", id).select());
+      },
+      async setSection(ids, section_id) {
+        if (ids.length) changed(await sb.from("screens").update({ section_id }).in("id", ids).select());
       },
       async saveFolder(f) {
         const r = await sb.from("folders").upsert(__spreadProps(__spreadValues({}, f), { id: f.id || uid() })).select();
@@ -220,7 +249,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       subscribe(cb) {
         const ch = sb.channel("signage");
-        ["screens", "media", "items", "folders"].forEach((table) => ch.on("postgres_changes", { event: "*", schema: "public", table }, cb));
+        ["screens", "media", "items", "folders", "sections"].forEach((table) => ch.on("postgres_changes", { event: "*", schema: "public", table }, cb));
         ch.subscribe((status) => status === "SUBSCRIBED" && cb());
       }
     };
