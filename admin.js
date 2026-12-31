@@ -84,7 +84,13 @@
       const live = itemsOf(s.id).filter(i => isLive(i)), first = live[0];
       return `<button class="card" data-id="${s.id}"><div class="frame"><div class="shape ${s.orientation}">${first ? thumb(media(first.media_id), '', first.fit) : 'No content'}</div></div>
         <b>${esc(s.name)}</b><span class="sub"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${live.length} live</span><span class="sub">${ratio(s)}</span></button>`;
-    }).join('')}</div>` : `<div class="empty"><b>No Screens</b>Add your first screen, then open the screen link on the display.<button class="filled" id="add2">Add Screen</button></div>`));
+    }).join('')}</div>` : `<div class="empty"><b>No Screens</b>Add your first screen, then open the screen link on the display.<button class="filled" id="add2">Add Screen</button></div>`) + (list.length ? '<div class="buttons"><button class="filled tinted" id="all">Refresh All Screens</button></div>' : ''));
+    const all = $('#all', p);
+    if (all) all.onclick = () => busy(all, async () => {
+      const token = Date.now();
+      for (const s of list) await api.saveScreen({ ...s, reload_token: token });
+      await reload(); toast('Refreshing all screens');
+    });
     $$('.card', p).forEach(c => c.onclick = () => { openScreen = c.dataset.id; render(); scrollTo(0, 0); });
     $$('#add,#add2', p).forEach(b => b.onclick = () => screenForm());
   }
@@ -95,18 +101,18 @@
       <h1>${esc(s.name)}</h1>
       <div class="hero"><div class="shape ${s.orientation}">${first ? thumb(media(first.media_id), '', first.fit) : 'No content'}</div></div>
       <p class="note"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${ratio(s)}</p>
-      <div class="buttons"><button class="filled" id="push">Push Now</button><button class="filled tinted" id="copy">Copy Link</button><button class="filled tinted" id="open">Preview</button></div>
+      <div class="buttons"><button class="filled" id="push">Refresh Screen</button><button class="filled tinted" id="copy">Copy Link</button><button class="filled tinted" id="open">Preview</button></div>
       <h2>Playlist</h2>
       <div class="group">${items.map((i, n) => { const m = media(i.media_id), [c, t] = status(i); return `<div class="row" data-id="${i.id}">${thumb(m, 'thumb')}
         <button class="grow" data-edit style="text-align:left"><b>${esc(m.name)}</b><span class="sub"><span class="pill ${c}">${t}</span>${esc(summary(i, m))}</span></button>
         <span class="order"><button data-up aria-label="Move up" ${n ? '' : 'disabled'}>▲</button><button data-down aria-label="Move down" ${n < items.length - 1 ? '' : 'disabled'}>▼</button></span></div>`; }).join('')}
         <button class="row action" id="addc">Add Content</button></div>
-      <p class="note">Changes reach the screen automatically. Push Now restarts the playlist from the top. Scheduled times follow the display’s own clock.</p>`);
+      <p class="note">Changes reach the screen automatically. Refresh Screen reloads the content and restarts the playlist. Scheduled times follow the display’s own clock.</p>`);
     $('#back', p).onclick = () => { openScreen = null; render(); };
     $('#edit', p).onclick = () => screenForm(s);
     $('#copy', p).onclick = () => copy(playerLink(s));
     $('#open', p).onclick = () => previewSheet(s);
-    $('#push', p).onclick = e => busy(e.currentTarget, async () => { await api.saveScreen({ ...s, reload_token: Date.now() }); await reload(); toast(online(s.id) ? 'Pushed to ' + s.name : 'Saved. The screen updates when it comes online.'); });
+    $('#push', p).onclick = e => busy(e.currentTarget, async () => { await api.saveScreen({ ...s, reload_token: Date.now() }); await reload(); toast(online(s.id) ? 'Refreshing ' + s.name : 'Saved. The screen updates when it comes online.'); });
     $('#addc', p).onclick = () => addContent(s);
     $$('.row[data-id]', p).forEach((row, n) => {
       const i = items[n];

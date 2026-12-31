@@ -24,45 +24,74 @@
   const screen = () => data.screens.find((s) => s.id === screenId);
   const playlist = () => data.items.filter((i) => i.screen_id === screenId && isLive(i) && data.media.some((m) => m.id === i.media_id)).sort((a, b) => a.position - b.position);
   const keyOf = (i) => i ? [i.id, i.media_id, i.duration, i.fit, i.sound].join("|") : "";
-  async function source(m) {
-    const url = await api.mediaSrc(m);
-    if (api.isDemo || !window.caches) return url;
-    if (blobs.has(url)) return blobs.get(url);
-    try {
-      const hit = await (await caches.open(CACHE)).match(url);
-      if (hit) {
-        const o = URL.createObjectURL(await hit.blob());
-        blobs.set(url, o);
-        return o;
-      }
-    } catch (e) {
-    }
-    return url;
+  const loading = /* @__PURE__ */ new Map();
+  function source(m) {
+    if (api.isDemo) return api.mediaSrc(m);
+    const url = m.url;
+    if (blobs.has(url)) return Promise.resolve(blobs.get(url));
+    if (!loading.has(url)) loading.set(url, download(url).then((local) => {
+      loading.delete(url);
+      return local;
+    }));
+    return loading.get(url);
   }
-  let caching = false;
-  async function prefetch() {
-    if (api.isDemo || !window.caches || caching || !document.querySelector(".layer.on")) return;
-    caching = true;
+  async function download(url) {
     try {
-      const ids = new Set(data.items.filter((i) => i.screen_id === screenId).map((i) => i.media_id));
-      const wanted = data.media.filter((m) => ids.has(m.id)).map((m) => m.url);
-      const cache = await caches.open(CACHE);
-      for (const req of await cache.keys()) if (!wanted.includes(req.url)) {
-        await cache.delete(req);
-        if (blobs.has(req.url)) {
-          URL.revokeObjectURL(blobs.get(req.url));
-          blobs.delete(req.url);
-        }
+      let cache = null, res = null;
+      try {
+        cache = await caches.open(CACHE);
+        res = await cache.match(url);
+      } catch (e) {
       }
-      for (const url of wanted) if (!await cache.match(url)) {
+      const saved = !!res;
+      if (!res) res = await fetch(url);
+      if (!res.ok) return url;
+      const blob = await res.blob();
+      if (!saved && cache) {
         try {
-          await cache.add(url);
+          await cache.put(url, new Response(blob, { headers: { "Content-Type": blob.type } }));
         } catch (e) {
         }
       }
+      const local = URL.createObjectURL(blob);
+      blobs.set(url, local);
+      return local;
+    } catch (e) {
+      return url;
+    }
+  }
+  const ready = (m) => Promise.race([source(m), new Promise((ok) => setTimeout(() => ok(m.url), 18e4))]);
+  let caching = false;
+  async function prefetch() {
+    if (api.isDemo || caching || !document.querySelector(".layer.on")) return;
+    caching = true;
+    try {
+      const ids = new Set(data.items.filter((i) => i.screen_id === screenId).map((i) => i.media_id));
+      const wanted = data.media.filter((m) => ids.has(m.id));
+      const keep = wanted.map((m) => m.url);
+      const onScreen = [...document.querySelectorAll(".layer")].map((e) => e.src);
+      for (const [url, local] of blobs) if (!keep.includes(url) && !onScreen.includes(local)) {
+        URL.revokeObjectURL(local);
+        blobs.delete(url);
+      }
+      try {
+        const cache = await caches.open(CACHE);
+        for (const req of await cache.keys()) if (!keep.includes(req.url)) await cache.delete(req);
+      } catch (e) {
+      }
+      for (const m of wanted) await source(m);
     } finally {
       caching = false;
     }
+  }
+  function drop(el) {
+    if (el.tagName === "VIDEO") {
+      el.onplaying = el.onended = el.onerror = el.onwaiting = el.onprogress = null;
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    }
+    el.remove();
   }
   function layout() {
     const s = screen();
@@ -78,7 +107,7 @@
     clearTimeout(timer);
     current = null;
     currentKey = "";
-    document.querySelectorAll(".layer").forEach((e) => e.remove());
+    document.querySelectorAll(".layer").forEach(drop);
   }
   async function show(item) {
     clearTimeout(timer);
@@ -90,19 +119,32 @@
     el.className = "layer";
     el.style.objectFit = item.fit;
     if (!document.querySelector(".layer.on")) $("idle").textContent = "Loading " + m.name + "\u2026";
+    let local = "", retried = false;
     const fail = () => {
       if (mine !== run) return;
-      el.remove();
+      clearTimeout(timer);
+      if (!retried && local && local !== m.url && !api.isDemo) {
+        retried = true;
+        el.src = local = m.url;
+        if (m.type === "video") {
+          timer = setTimeout(fail, 6e4);
+          el.play().catch(() => {
+          });
+        }
+        return;
+      }
+      drop(el);
       if (!document.querySelector(".layer.on")) $("idle").textContent = "Cannot play " + m.name + "\nThis TV may not support the file. Use MP4 H.264.\nRetrying\u2026";
       timer = setTimeout(next, 3e3);
     };
     const reveal = () => {
-      if (mine !== run) return el.remove();
+      if (mine !== run) return drop(el);
       el.classList.add("on");
       $("idle").textContent = "";
       const old = [...document.querySelectorAll(".layer")].filter((e) => e !== el);
       old.forEach((e) => e.tagName === "VIDEO" && (e.muted = true));
-      setTimeout(() => old.forEach((e) => e.remove()), 700);
+      setTimeout(() => old.forEach(drop), 700);
+      prefetch();
     };
     el.onerror = fail;
     if (m.type === "video") {
@@ -117,7 +159,6 @@
         reveal();
       };
       el.onended = () => mine === run && next();
-      // a slow first download keeps going as long as data is arriving
       el.onprogress = () => {
         if (started || mine !== run) return;
         clearTimeout(timer);
@@ -128,7 +169,6 @@
         clearTimeout(timer);
         timer = setTimeout(next, 2e4);
       };
-      timer = setTimeout(fail, 6e4);
     } else {
       el.alt = "";
       el.onload = () => {
@@ -136,8 +176,14 @@
         timer = setTimeout(next, item.duration * 1e3);
       };
     }
-    el.src = await source(m);
+    document.querySelectorAll("video.layer").forEach((v) => v.loop = true);
+    local = await ready(m);
     if (mine !== run) return;
+    if (m.type === "video") {
+      document.querySelectorAll("video.layer").forEach(drop);
+      timer = setTimeout(fail, 6e4);
+    }
+    el.src = local;
     $("stage").appendChild(el);
     if (m.type === "video") el.play().catch(() => {
       el.muted = true;
