@@ -24,8 +24,8 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
   function demo() {
     let dbp;
     const db = () => dbp || (dbp = new Promise((ok, no) => {
-      const r = indexedDB.open("signage-demo", 1);
-      r.onupgradeneeded = () => ["screens", "media", "items", "blobs", "heartbeats"].forEach((s) => r.result.createObjectStore(s, { keyPath: s === "heartbeats" ? "screen_id" : "id" }));
+      const r = indexedDB.open("signage-demo", 2);
+      r.onupgradeneeded = () => ["screens", "media", "items", "blobs", "heartbeats", "folders"].forEach((s) => r.result.objectStoreNames.contains(s) || r.result.createObjectStore(s, { keyPath: s === "heartbeats" ? "screen_id" : "id" }));
       r.onsuccess = () => ok(r.result);
       r.onerror = () => no(r.error);
     }));
@@ -54,8 +54,8 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       async signOut() {
       },
       async load() {
-        const [screens, media, items, heartbeats] = await Promise.all([all("screens"), all("media"), all("items"), all("heartbeats")]);
-        return { screens, media, items, heartbeats };
+        const [screens, media, items, heartbeats, folders] = await Promise.all([all("screens"), all("media"), all("items"), all("heartbeats"), all("folders")]);
+        return { screens, media, items, heartbeats, folders };
       },
       async saveScreen(s) {
         const list = await all("screens");
@@ -77,6 +77,23 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       async deleteItem(id) {
         await del("items", id);
+        ping();
+      },
+      async saveFolder(f) {
+        const list = await all("folders");
+        if (list.some((x) => x.id !== f.id && x.name.toLowerCase() === f.name.toLowerCase())) throw new Error("A folder with this name already exists.");
+        const row = __spreadProps(__spreadValues({ created_at: (/* @__PURE__ */ new Date()).toISOString() }, f), { id: f.id || uid() });
+        await put("folders", row);
+        ping();
+        return row;
+      },
+      async deleteFolder(id) {
+        for (const m of await all("media")) if (m.folder_id === id) await put("media", __spreadProps(__spreadValues({}, m), { folder_id: null }));
+        await del("folders", id);
+        ping();
+      },
+      async moveMedia(ids, folder_id) {
+        for (const m of await all("media")) if (ids.includes(m.id)) await put("media", __spreadProps(__spreadValues({}, m), { folder_id }));
         ping();
       },
       async upload(file, meta, progress) {
@@ -133,7 +150,9 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       async load(admin) {
         const [screens, media, items] = await Promise.all(["screens", "media", "items"].map(async (t) => check(await sb.from(t).select("*").limit(1e3))));
         const heartbeats = admin ? check(await sb.from("heartbeats").select("*")) : [];
-        return { screens, media, items, heartbeats };
+        // null until the folders table from setup.sql exists
+        const folders = admin ? (await sb.from("folders").select("*")).data : [];
+        return { screens, media, items, heartbeats, folders };
       },
       async saveScreen(s) {
         return changed(await sb.from("screens").upsert(__spreadProps(__spreadValues({}, s), { id: s.id || uid() })).select())[0];
@@ -146,6 +165,17 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       async deleteItem(id) {
         changed(await sb.from("items").delete().eq("id", id).select());
+      },
+      async saveFolder(f) {
+        const r = await sb.from("folders").upsert(__spreadProps(__spreadValues({}, f), { id: f.id || uid() })).select();
+        if (r.error && r.error.code === "23505") throw new Error("A folder with this name already exists.");
+        return changed(r)[0];
+      },
+      async deleteFolder(id) {
+        changed(await sb.from("folders").delete().eq("id", id).select());
+      },
+      async moveMedia(ids, folder_id) {
+        changed(await sb.from("media").update({ folder_id }).in("id", ids).select());
       },
       async upload(file, meta, progress) {
         if (file.size > 50 * 1024 * 1024) throw new Error(file.name + " is over 50 MB. Compress it and try again.");
@@ -180,7 +210,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       subscribe(cb) {
         const ch = sb.channel("signage");
-        ["screens", "media", "items"].forEach((table) => ch.on("postgres_changes", { event: "*", schema: "public", table }, cb));
+        ["screens", "media", "items", "folders"].forEach((table) => ch.on("postgres_changes", { event: "*", schema: "public", table }, cb));
         ch.subscribe((status) => status === "SUBSCRIBED" && cb());
       }
     };

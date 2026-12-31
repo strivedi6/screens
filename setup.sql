@@ -70,6 +70,25 @@ grant execute on function public.screen_heartbeat(uuid) to anon, authenticated;
 revoke execute on function public.is_admin() from public, anon;
 grant execute on function public.is_admin() to authenticated;
 
+-- library folders (admin only)
+create table if not exists public.folders (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists folders_name_key on public.folders (lower(name));
+alter table public.media add column if not exists folder_id uuid references public.folders(id) on delete set null;
+alter table public.folders enable row level security;
+revoke all on public.folders from anon;
+grant select, insert, update, delete on public.folders to authenticated;
+drop policy if exists admin_write on public.folders;
+create policy admin_write on public.folders for all to authenticated using (public.is_admin()) with check (public.is_admin());
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='folders') then
+    alter publication supabase_realtime add table public.folders;
+  end if;
+end $$;
+
 do $$ declare t text; begin
   foreach t in array array['screens','media','items'] loop
     execute format('drop policy if exists read_all on public.%I', t);

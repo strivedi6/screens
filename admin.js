@@ -4,8 +4,8 @@
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-  let db = { screens: [], media: [], items: [], heartbeats: [] };
-  let tab = 'screens', openScreen = null, user = null, seq = 0;
+  let db = { screens: [], media: [], items: [], heartbeats: [], folders: [] };
+  let tab = 'screens', openScreen = null, openFolder = null, user = null, seq = 0;
   const srcs = {};
 
   const buzz = () => navigator.vibrate && navigator.vibrate(10);
@@ -67,9 +67,9 @@
     $('#tabs').hidden = false;
     $('#tabs').innerHTML = [['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
       .map(([k, n]) => `<button data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${icons[k]}<span>${n}</span></button>`).join('');
-    $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = null; buzz(); render(); scrollTo(0, 0); });
+    $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = null; openFolder = null; buzz(); render(); scrollTo(0, 0); });
     const s = tab === 'screens' && db.screens.find(x => x.id === openScreen);
-    const key = tab + (s ? s.id : '');
+    const key = tab + (s ? s.id : '') + (tab === 'library' ? openFolder : '');
     const app = $('#app'), same = app.dataset.key === key;
     app.dataset.key = key;
     s ? screenPage(s) : ({ screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
@@ -126,13 +126,66 @@
     });
   }
 
+  const newest = list => list.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const folders = () => (db.folders || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const inFolder = id => db.media.filter(m => (m.folder_id || null) === id);
+  const count = n => n + (n === 1 ? ' file' : ' files');
+  /* width ÷ height of the real file, and a short name for it */
+  const aspect = m => (m.width && m.height ? m.width / m.height : 1);
+  function shape(m) {
+    const r = aspect(m);
+    const known = [['16:9', 16 / 9], ['9:16', 9 / 16], ['4:3', 4 / 3], ['3:4', 3 / 4], ['3:2', 3 / 2], ['2:3', 2 / 3], ['4:5', 4 / 5], ['5:4', 5 / 4], ['1:1', 1]].find(k => Math.abs(r - k[1]) / k[1] < 0.02);
+    return known ? known[0] : m.width + '×' + m.height;
+  }
+  const tile = (m, label, extra = '') => `<button class="tile" data-id="${m.id}" style="--ar:${aspect(m)}" aria-label="${esc(m.name)}" ${extra}>${thumb(m)}${label ? `<span>${label}</span>` : ''}</button>`;
+  const tiles = list => `<div class="tiles">${newest(list).map(m => tile(m, (m.type === 'video' ? '▶ ' : '') + shape(m))).join('')}</div>`;
+
   function libraryPage() {
-    const list = db.media.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
-    const p = page(`<div class="nav"><span></span><button class="round" id="up" aria-label="Upload">+</button></div><h1>Library</h1>` + (list.length
-      ? `<div class="tiles">${list.map(m => `<button class="tile" data-id="${m.id}" aria-label="${esc(m.name)}">${thumb(m)}<span>${m.type === 'video' ? '▶ ' : ''}${m.width >= m.height ? '16:9' : '9:16'}</span></button>`).join('')}</div>`
-      : `<div class="empty"><b>No Photos or Videos</b>Upload once, then use on any screen.<button class="filled" id="up2">Upload</button></div>`));
-    $$('#up,#up2', p).forEach(b => b.onclick = () => pickFiles());
+    const folder = folders().find(f => f.id === openFolder);
+    if (!folder) openFolder = null;
+    const list = inFolder(openFolder);
+    const head = folder
+      ? `<div class="nav"><button class="link" id="back">‹ Library</button><span><button class="link" id="editf">Edit</button> <button class="round" id="up" aria-label="Upload">+</button></span></div><h1>${esc(folder.name)}</h1>`
+      : `<div class="nav">${db.folders ? '<button class="link" id="newf">New Folder</button>' : '<span></span>'}<button class="round" id="up" aria-label="Upload">+</button></div><h1>Library</h1>`;
+    const rows = !folder && folders().length ? `<div class="group">${folders().map(f => `<button class="row" data-f="${f.id}"><svg class="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span class="grow"><b>${esc(f.name)}</b><span class="sub">${count(inFolder(f.id).length)}</span></span><span class="chev">›</span></button>`).join('')}</div>${list.length ? '<h2>Not in a folder</h2>' : ''}` : '';
+    const empty = folder
+      ? `<div class="empty"><b>Empty Folder</b>Upload here, or move files in from the library.<button class="filled" id="up2">Upload</button></div>`
+      : folders().length ? '' : `<div class="empty"><b>No Photos or Videos</b>Upload once, then use on any screen.<button class="filled" id="up2">Upload</button></div>`;
+    const move = folder && db.media.some(m => m.folder_id !== folder.id) ? '<div class="buttons"><button class="filled tinted" id="movein">Move Files Here</button></div>' : '';
+    const p = page(head + rows + (list.length ? tiles(list) : empty) + move);
+    const open = id => { openFolder = id; render(); scrollTo(0, 0); };
+    $$('#up,#up2', p).forEach(b => b.onclick = () => pickFiles(null, openFolder));
+    $$('[data-f]', p).forEach(b => b.onclick = () => open(b.dataset.f));
     $$('.tile', p).forEach(t => t.onclick = () => mediaSheet(media(t.dataset.id)));
+    if (folder) {
+      $('#back', p).onclick = () => open(null);
+      $('#editf', p).onclick = () => folderForm(folder);
+      if (move) $('#movein', p).onclick = () => moveSheet(folder);
+    } else if (db.folders) $('#newf', p).onclick = () => folderForm();
+  }
+
+  function folderForm(f) {
+    const el = sheet(f ? 'Edit Folder' : 'New Folder', `
+      <div class="group"><div class="row"><input id="fname" type="text" placeholder="Folder name, e.g. New Year" aria-label="Folder name" maxlength="40" value="${esc(f?.name)}"></div></div>
+      <button class="filled" id="save">${f ? 'Save' : 'Create Folder'}</button>
+      ${f ? '<div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete Folder</button></div>' : ''}`);
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      const name = $('#fname', el).value.trim();
+      if (!name) throw new Error('Enter a folder name');
+      const row = await api.saveFolder({ ...(f || {}), name });
+      el.close(); openFolder = row.id; await reload();
+    });
+    if (f) $('#del', el).onclick = () => confirmSheet('Delete Folder', `“${f.name}” will be removed. Its files stay in the library and on their screens.`, 'Delete Folder', async () => { await api.deleteFolder(f.id); openFolder = null; el.close(); await reload(); });
+  }
+
+  function moveSheet(folder) {
+    const chosen = new Set();
+    const el = sheet('Move Files Here', `<h2>Tap to select</h2><div class="tiles">${newest(db.media.filter(m => m.folder_id !== folder.id)).map(m => tile(m, shape(m), 'aria-pressed="false"')).join('')}</div><button class="filled" id="save">Move to ${esc(folder.name)}</button>`);
+    $$('.tile', el).forEach(t => t.onclick = () => { chosen.has(t.dataset.id) ? chosen.delete(t.dataset.id) : chosen.add(t.dataset.id); t.setAttribute('aria-pressed', chosen.has(t.dataset.id)); buzz(); });
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      if (!chosen.size) throw new Error('Select at least one file');
+      await api.moveMedia([...chosen], folder.id); el.close(); await reload();
+    });
   }
 
   function settingsPage() {
@@ -232,18 +285,20 @@
   function addContent(s) {
     const chosen = new Set();
     const el = sheet('Add Content', `<button class="filled tinted" id="up" style="margin-top:4px">Upload Photos or Videos</button>
-      <h2>Library · tap to select</h2><div class="tiles" id="grid"></div>
+      <h2>Library · tap to select</h2>${folders().length ? `<div class="group" style="margin-bottom:8px"><div class="row"><label for="pick">Folder</label><select id="pick"><option value="">All files</option>${folders().map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select></div></div>` : ''}<div class="tiles" id="grid"></div>
       ${scheduleHTML(blank())}<button class="filled" id="save">Add to ${esc(s.name)}</button>`);
     const read = wireSchedule(el);
     const grid = () => {
-      $('#grid', el).innerHTML = db.media.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map(m => {
+      const pick = $('#pick', el)?.value;
+      $('#grid', el).innerHTML = newest(db.media.filter(m => !pick || m.folder_id === pick)).map(m => {
         const fits = (m.width >= m.height) === (s.orientation === 'landscape');
-        return `<button class="tile" data-id="${m.id}" aria-pressed="${chosen.has(m.id)}" aria-label="${esc(m.name)}">${thumb(m)}${fits ? '' : '<span>Other shape</span>'}</button>`;
-      }).join('') || '<p class="note">Nothing yet. Upload a file.</p>';
+        return tile(m, fits ? '' : 'Other shape', `aria-pressed="${chosen.has(m.id)}"`);
+      }).join('') || '<p class="note">Nothing here yet. Upload a file.</p>';
       $$('.tile', el).forEach(t => t.onclick = () => { chosen.has(t.dataset.id) ? chosen.delete(t.dataset.id) : chosen.add(t.dataset.id); t.setAttribute('aria-pressed', chosen.has(t.dataset.id)); buzz(); });
     };
     grid();
-    $('#up', el).onclick = () => pickFiles(rows => { rows.forEach(r => chosen.add(r.id)); if (el.isConnected) grid(); });
+    if ($('#pick', el)) $('#pick', el).onchange = grid;
+    $('#up', el).onclick = () => pickFiles(rows => { rows.forEach(r => chosen.add(r.id)); if (el.isConnected) grid(); }, $('#pick', el)?.value || null);
     $('#save', el).onclick = e => busy(e.currentTarget, async () => {
       if (!chosen.size) throw new Error('Select at least one file');
       const f = read(), at = nextPos(s.id);
@@ -258,8 +313,11 @@
     const used = db.items.filter(i => i.media_id === m.id).length;
     const el = sheet('File', `${m.type === 'video' ? `<video class="preview" src="${esc(srcs[m.id])}" controls muted playsinline></video>` : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
       <p class="note">${esc(m.name)} · ${m.width}×${m.height} · ${(m.size / 1048576).toFixed(1)} MB</p>
+      ${folders().length ? `<div class="group" style="margin-top:12px"><div class="row"><label for="folder">Folder</label><select id="folder"><option value="">None</option>${folders().map(f => `<option value="${f.id}" ${f.id === m.folder_id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div></div>` : ''}
       ${screens.length ? `<h2>Add to screens</h2><div class="group">${screens.map(s => `<button class="row" data-s="${s.id}" aria-pressed="false"><span class="check"></span><span class="grow"><b>${esc(s.name)}</b><span class="sub">${ratio(s)}</span></span></button>`).join('')}</div>${scheduleHTML(blank())}<button class="filled" id="save">Add to Screens</button>` : '<p class="note">Add a screen first.</p>'}
       <div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete from Library</button></div>`);
+    const move = $('#folder', el);
+    if (move) move.onchange = async () => { try { await api.moveMedia([m.id], move.value || null); await reload(); m = media(m.id) || m; toast('Moved'); } catch (e) { toast(e.message); } };
     $$('[data-s]', el).forEach(b => b.onclick = () => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); $('.check', b).textContent = on ? '✓' : ''; buzz(); });
     if (screens.length) {
       const read = wireSchedule(el);
@@ -305,29 +363,29 @@
       el.src = url;
     });
   }
-  function pickFiles(after) {
+  function pickFiles(after, folder) {
     const input = $('#file');
     input.value = '';
     input.onchange = async () => {
       const files = [...input.files]; if (!files.length) return;
-      await upload(files, after);
+      await upload(files, after, folder);
     };
     input.click();
   }
-  async function upload(files, after) {
+  async function upload(files, after, folder) {
     const done = []; let n = 0;
     const t = $('#toast');
     for (const f of files) {
       n++;
       const show = p => { clearTimeout(tt); t.textContent = `Uploading ${n} of ${files.length} · ${Math.round(p * 100)}%`; t.classList.add('on'); };
-      try { show(0); if (f.type.startsWith('video') && f.size <= 52428800 && await isHEVC(f)) throw new Error(f.name + ' is HEVC (H.265), which many TVs can’t play. Export it as MP4 H.264 and upload again.'); const meta = await probe(f); const row = await api.upload(f, meta, show); srcs[row.id] = await api.mediaSrc(row); done.push(row); }
+      try { show(0); if (f.type.startsWith('video') && f.size <= 52428800 && await isHEVC(f)) throw new Error(f.name + ' is HEVC (H.265), which many TVs can’t play. Export it as MP4 H.264 and upload again.'); const meta = await probe(f); const row = await api.upload(f, folder ? { ...meta, folder_id: folder } : meta, show); srcs[row.id] = await api.mediaSrc(row); done.push(row); }
       catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 2500)); }
     }
     await reload();
     if (done.length) { toast(`${done.length} file${done.length > 1 ? 's' : ''} uploaded`); buzz(); after && after(done); }
   }
   addEventListener('dragover', e => e.preventDefault());
-  addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].filter(f => /^(image|video)\//.test(f.type)); if (user && f.length) upload(f); });
+  addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].filter(f => /^(image|video)\//.test(f.type)); if (user && f.length) upload(f, null, tab === 'library' ? openFolder : null); });
   addEventListener('keydown', e => { if (e.key === 'Escape') { const last = $('#sheets').lastElementChild; last && last.close(); } });
 
   /* ---------- start ---------- */
