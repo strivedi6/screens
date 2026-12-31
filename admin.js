@@ -1,0 +1,338 @@
+(function () {
+  const { api, isLive } = window.Signage;
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  let db = { screens: [], media: [], items: [], heartbeats: [] };
+  let tab = 'screens', openScreen = null, user = null, seq = 0;
+  const srcs = {};
+
+  const buzz = () => navigator.vibrate && navigator.vibrate(10);
+  let tt;
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 3200); }
+
+  /* Save buttons disable and spin until the work is done. */
+  async function busy(btn, fn) {
+    if (btn.disabled) return;
+    const html = btn.innerHTML; btn.disabled = true; btn.innerHTML = '<span class="spin"></span>'; buzz();
+    try { await fn(); } catch (e) { toast(e.message || 'Something went wrong'); }
+    finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = html; } }
+  }
+
+  async function reload() {
+    const mine = ++seq;
+    const fresh = await api.load(true);
+    if (mine !== seq) return;
+    for (const m of fresh.media) if (!srcs[m.id]) srcs[m.id] = await api.mediaSrc(m);
+    db = fresh; render();
+  }
+
+  /* ---------- helpers ---------- */
+  const media = id => db.media.find(m => m.id === id);
+  const itemsOf = sid => db.items.filter(i => i.screen_id === sid && media(i.media_id)).sort((a, b) => a.position - b.position);
+  const online = sid => { const h = db.heartbeats.find(x => x.screen_id === sid); return h && Date.now() - new Date(h.last_seen) < 90000; };
+  const ratio = s => s.orientation === 'portrait' ? 'Vertical · 9:16' : 'Horizontal · 16:9';
+  const thumb = (m, cls = '', fit = 'cover') => m.type === 'video'
+    ? `<video class="${cls}" style="object-fit:${fit}" src="${esc(srcs[m.id])}#t=0.1" muted playsinline preload="metadata"></video>`
+    : `<img class="${cls}" style="object-fit:${fit}" src="${esc(srcs[m.id])}" alt="" loading="lazy">`;
+  const fmt = d => new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const local = iso => { if (!iso) return ''; const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  function status(i) {
+    if (!i.enabled) return ['', 'Off'];
+    if (i.end_at && new Date(i.end_at) <= new Date()) return ['', 'Ended'];
+    return isLive(i) ? ['live', 'Live'] : ['soon', 'Scheduled'];
+  }
+  function summary(i, m) {
+    const out = [m.type === 'video' ? 'Video' : i.duration + ' sec'];
+    if (i.start_at) out.push('from ' + fmt(i.start_at));
+    if (i.end_at) out.push('until ' + fmt(i.end_at));
+    if (i.days.length < 7) out.push(i.days.slice().sort().map(d => DAYS[d]).join(' '));
+    if (i.time_from || i.time_to) out.push((i.time_from || '00:00') + '–' + (i.time_to || '24:00'));
+    return out.join(' · ');
+  }
+  const playerLink = s => new URL('screen.html' + (s ? '?screen=' + encodeURIComponent(s.name) : ''), location.href).href;
+  async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Link copied'); } catch { prompt('Copy this link', text); } }
+
+  /* ---------- pages ---------- */
+  const icons = {
+    screens: '<svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>',
+    library: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3.5"/><circle cx="8.5" cy="8.5" r="1.8"/><path d="M21 15l-5-5L5 21"/></svg>',
+    settings: '<svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.8"/><circle cx="8" cy="17" r="2.8"/></svg>'
+  };
+
+  function render() {
+    if (!user) return;
+    document.body.classList.add('in');
+    $('#tabs').hidden = false;
+    $('#tabs').innerHTML = [['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
+      .map(([k, n]) => `<button data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${icons[k]}<span>${n}</span></button>`).join('');
+    $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = null; buzz(); render(); scrollTo(0, 0); });
+    const s = tab === 'screens' && db.screens.find(x => x.id === openScreen);
+    const key = tab + (s ? s.id : '');
+    const app = $('#app'), same = app.dataset.key === key;
+    app.dataset.key = key;
+    s ? screenPage(s) : ({ screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
+    if (same) $('.page', app).style.animation = 'none';
+  }
+
+  function page(html) { $('#app').innerHTML = `<div class="page">${html}</div>`; return $('#app .page'); }
+
+  function screensPage() {
+    const list = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
+    const p = page(`<div class="nav"><span></span><button class="round" id="add" aria-label="Add screen">+</button></div><h1>Screens</h1>` + (list.length ? `<div class="cards">${list.map(s => {
+      const live = itemsOf(s.id).filter(i => isLive(i)), first = live[0];
+      return `<button class="card" data-id="${s.id}"><div class="frame"><div class="shape ${s.orientation}">${first ? thumb(media(first.media_id), '', first.fit) : 'No content'}</div></div>
+        <b>${esc(s.name)}</b><span class="sub"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${live.length} live</span><span class="sub">${ratio(s)}</span></button>`;
+    }).join('')}</div>` : `<div class="empty"><b>No Screens</b>Add your first screen, then open the screen link on the display.<button class="filled" id="add2">Add Screen</button></div>`));
+    $$('.card', p).forEach(c => c.onclick = () => { openScreen = c.dataset.id; render(); scrollTo(0, 0); });
+    $$('#add,#add2', p).forEach(b => b.onclick = () => screenForm());
+  }
+
+  function screenPage(s) {
+    const items = itemsOf(s.id), first = items.find(i => isLive(i));
+    const p = page(`<div class="nav"><button class="link" id="back">‹ Screens</button><button class="link" id="edit">Edit</button></div>
+      <h1>${esc(s.name)}</h1>
+      <div class="hero"><div class="shape ${s.orientation}">${first ? thumb(media(first.media_id), '', first.fit) : 'No content'}</div></div>
+      <p class="note"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${ratio(s)}</p>
+      <div class="buttons"><button class="filled" id="push">Push Now</button><button class="filled tinted" id="copy">Copy Link</button><button class="filled tinted" id="open">Preview</button></div>
+      <h2>Playlist</h2>
+      <div class="group">${items.map((i, n) => { const m = media(i.media_id), [c, t] = status(i); return `<div class="row" data-id="${i.id}">${thumb(m, 'thumb')}
+        <button class="grow" data-edit style="text-align:left"><b>${esc(m.name)}</b><span class="sub"><span class="pill ${c}">${t}</span>${esc(summary(i, m))}</span></button>
+        <span class="order"><button data-up aria-label="Move up" ${n ? '' : 'disabled'}>▲</button><button data-down aria-label="Move down" ${n < items.length - 1 ? '' : 'disabled'}>▼</button></span></div>`; }).join('')}
+        <button class="row action" id="addc">Add Content</button></div>
+      <p class="note">Changes reach the screen automatically. Push Now restarts the playlist from the top. Scheduled times follow the display’s own clock.</p>`);
+    $('#back', p).onclick = () => { openScreen = null; render(); };
+    $('#edit', p).onclick = () => screenForm(s);
+    $('#copy', p).onclick = () => copy(playerLink(s));
+    $('#open', p).onclick = () => previewSheet(s);
+    $('#push', p).onclick = e => busy(e.currentTarget, async () => { await api.saveScreen({ ...s, reload_token: Date.now() }); await reload(); toast(online(s.id) ? 'Pushed to ' + s.name : 'Saved. The screen updates when it comes online.'); });
+    $('#addc', p).onclick = () => addContent(s);
+    $$('.row[data-id]', p).forEach((row, n) => {
+      const i = items[n];
+      $('[data-edit]', row).onclick = () => itemForm(i);
+      const move = async (d, btn) => busy(btn, async () => {
+        const order = items.slice(); [order[n], order[n + d]] = [order[n + d], order[n]];
+        await api.saveItems(order.map((x, k) => ({ ...x, position: k }))); await reload();
+      });
+      $('[data-up]', row).onclick = e => move(-1, e.currentTarget);
+      $('[data-down]', row).onclick = e => move(1, e.currentTarget);
+    });
+  }
+
+  function libraryPage() {
+    const list = db.media.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const p = page(`<div class="nav"><span></span><button class="round" id="up" aria-label="Upload">+</button></div><h1>Library</h1>` + (list.length
+      ? `<div class="tiles">${list.map(m => `<button class="tile" data-id="${m.id}" aria-label="${esc(m.name)}">${thumb(m)}<span>${m.type === 'video' ? '▶ ' : ''}${m.width >= m.height ? '16:9' : '9:16'}</span></button>`).join('')}</div>`
+      : `<div class="empty"><b>No Photos or Videos</b>Upload once, then use on any screen.<button class="filled" id="up2">Upload</button></div>`));
+    $$('#up,#up2', p).forEach(b => b.onclick = () => pickFiles());
+    $$('.tile', p).forEach(t => t.onclick = () => mediaSheet(media(t.dataset.id)));
+  }
+
+  function settingsPage() {
+    const p = page(`<div class="nav"></div><h1>Settings</h1>
+      <h2>Screen link</h2><div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
+      <p class="note">Open this link on each display and choose its name.</p>
+      <h2>Install on your phone</h2><div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>
+      <h2>Account</h2><div class="group"><div class="row"><span class="grow">${esc(user.email)}</span></div>${api.isDemo ? '' : '<button class="row destructive" id="out">Sign Out</button>'}</div>
+      ${api.isDemo ? '<p class="note warn">Demo mode: content stays in this browser only. Fill in config.js to connect your screens (see README).</p>' : ''}`);
+    $('#copy', p).onclick = () => copy(playerLink());
+    const out = $('#out', p); if (out) out.onclick = () => busy(out, async () => { await api.signOut(); location.reload(); });
+  }
+
+  /* ---------- sheets ---------- */
+  function sheet(title, html) {
+    const el = document.createElement('div');
+    el.className = 'scrim';
+    el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header><button class="link" data-close>Cancel</button><span>${esc(title)}</span><span></span></header><div class="body">${html}</div></div>`;
+    $('#sheets').appendChild(el);
+    el.close = () => { el.remove(); if (!$('#sheets').children.length) document.body.style.overflow = ''; };
+    el.onclick = e => { if (e.target === el || e.target.closest('[data-close]')) el.close(); };
+    document.body.style.overflow = 'hidden';
+    return el;
+  }
+  function confirmSheet(title, message, action, fn) {
+    const el = sheet(title, `<p class="note">${esc(message)}</p><div class="group" style="margin-top:14px"><button class="row destructive" id="yes">${esc(action)}</button></div>`);
+    $('#yes', el).onclick = e => busy(e.currentTarget, async () => { await fn(); el.close(); });
+  }
+  const segment = (id, opts, val) => `<div class="segment" id="${id}">${opts.map(([v, n]) => `<button type="button" data-v="${v}" aria-pressed="${v === val}">${n}</button>`).join('')}</div>`;
+  function wireSegment(root, id) {
+    const s = $('#' + id, root);
+    $$('button', s).forEach(b => b.onclick = () => { $$('button', s).forEach(x => x.setAttribute('aria-pressed', x === b)); buzz(); });
+    return () => $('[aria-pressed=true]', s).dataset.v;
+  }
+
+  function screenForm(s) {
+    const el = sheet(s ? 'Edit Screen' : 'New Screen', `
+      <div class="group"><div class="row"><input id="name" type="text" placeholder="Screen name, e.g. Lobby TV" aria-label="Screen name" maxlength="40" value="${esc(s?.name)}"></div></div>
+      <h2>Orientation</h2>${segment('orient', [['landscape', 'Horizontal 16:9'], ['portrait', 'Vertical 9:16']], s?.orientation || 'landscape')}
+      <h2>Rotate picture</h2>${segment('rot', [['0', 'None'], ['90', '90° right'], ['270', '90° left']], String(s?.rotation || 0))}
+      <p class="note">Use rotation only if a TV is mounted vertically but its player still shows a horizontal picture.</p>
+      <button class="filled" id="save">${s ? 'Save' : 'Add Screen'}</button>
+      ${s ? '<div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete Screen</button></div>' : ''}`);
+    const orient = wireSegment(el, 'orient'), rot = wireSegment(el, 'rot');
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      const name = $('#name', el).value.trim();
+      if (!name) throw new Error('Enter a screen name');
+      const row = await api.saveScreen({ ...(s || {}), name, orientation: orient(), rotation: +rot() });
+      el.close(); openScreen = row.id; await reload();
+    });
+    if (s) $('#del', el).onclick = () => confirmSheet('Delete Screen', `“${s.name}” and its playlist will be removed. Files stay in the library.`, 'Delete Screen', async () => { await api.deleteScreen(s.id); openScreen = null; el.close(); await reload(); });
+  }
+
+  /* Shared schedule fields */
+  const scheduleHTML = i => `
+    <h2>Schedule</h2><div class="group">
+      <div class="row"><label for="start">Starts</label><input id="start" type="datetime-local" value="${local(i.start_at)}"></div>
+      <div class="row"><label for="end">Ends</label><input id="end" type="datetime-local" value="${local(i.end_at)}"></div></div>
+    <p class="note">Leave empty to start now and run with no end date.</p>
+    <h2>Repeat</h2><div class="group"><div class="days">${DAYS.map((d, n) => `<button type="button" data-d="${n}" aria-pressed="${i.days.includes(n)}">${d}</button>`).join('')}</div>
+      <div class="row"><label for="from">Daily from</label><input id="from" type="time" value="${esc(i.time_from)}"></div>
+      <div class="row"><label for="to">Daily until</label><input id="to" type="time" value="${esc(i.time_to)}"></div></div>
+    <h2>Display</h2>${segment('fit', [['cover', 'Fill screen'], ['contain', 'Show whole file']], i.fit)}
+    <div class="group" style="margin-top:12px">
+      <div class="row"><label for="dur" class="grow">Photo duration (seconds)</label><input id="dur" type="number" inputmode="numeric" min="3" max="3600" value="${i.duration}" style="max-width:80px"></div>
+      <div class="row"><label for="sound" class="grow">Video sound</label><input id="sound" class="switch" type="checkbox" ${i.sound ? 'checked' : ''}></div></div>`;
+  function wireSchedule(el) {
+    $$('[data-d]', el).forEach(b => b.onclick = () => { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); buzz(); });
+    const fit = wireSegment(el, 'fit');
+    return () => {
+      const start = $('#start', el).value, end = $('#end', el).value;
+      const days = $$('[data-d][aria-pressed=true]', el).map(b => +b.dataset.d);
+      if (start && end && new Date(end) <= new Date(start)) throw new Error('End must be after the start');
+      if (!days.length) throw new Error('Choose at least one day');
+      return {
+        start_at: start ? new Date(start).toISOString() : null, end_at: end ? new Date(end).toISOString() : null, days,
+        time_from: $('#from', el).value || null, time_to: $('#to', el).value || null, fit: fit(),
+        duration: Math.min(3600, Math.max(3, Math.round(+$('#dur', el).value) || 10)), sound: $('#sound', el).checked
+      };
+    };
+  }
+  const blank = () => ({ start_at: null, end_at: null, days: [0, 1, 2, 3, 4, 5, 6], time_from: null, time_to: null, fit: 'cover', duration: 10, sound: false, enabled: true });
+  const nextPos = sid => itemsOf(sid).reduce((m, i) => Math.max(m, i.position + 1), 0);
+
+  function itemForm(i) {
+    const m = media(i.media_id);
+    const el = sheet('Edit Content', `${m.type === 'video' ? `<video class="preview" src="${esc(srcs[m.id])}" controls muted playsinline></video>` : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
+      <div class="group" style="margin-top:14px"><div class="row"><label for="on" class="grow">Enabled</label><input id="on" class="switch" type="checkbox" ${i.enabled ? 'checked' : ''}></div></div>
+      ${scheduleHTML(i)}<button class="filled" id="save">Save</button>
+      <div class="group" style="margin-top:24px"><button class="row destructive" id="rm">Remove from Screen</button></div>`);
+    const read = wireSchedule(el);
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => { await api.saveItems([{ ...i, ...read(), enabled: $('#on', el).checked }]); el.close(); await reload(); toast('Saved and sent to screen'); });
+    $('#rm', el).onclick = e => busy(e.currentTarget, async () => { await api.deleteItem(i.id); el.close(); await reload(); });
+  }
+
+  /* Choose files from the library (or upload) for one screen, with a schedule. */
+  function addContent(s) {
+    const chosen = new Set();
+    const el = sheet('Add Content', `<button class="filled tinted" id="up" style="margin-top:4px">Upload Photos or Videos</button>
+      <h2>Library · tap to select</h2><div class="tiles" id="grid"></div>
+      ${scheduleHTML(blank())}<button class="filled" id="save">Add to ${esc(s.name)}</button>`);
+    const read = wireSchedule(el);
+    const grid = () => {
+      $('#grid', el).innerHTML = db.media.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map(m => {
+        const fits = (m.width >= m.height) === (s.orientation === 'landscape');
+        return `<button class="tile" data-id="${m.id}" aria-pressed="${chosen.has(m.id)}" aria-label="${esc(m.name)}">${thumb(m)}${fits ? '' : '<span>Other shape</span>'}</button>`;
+      }).join('') || '<p class="note">Nothing yet. Upload a file.</p>';
+      $$('.tile', el).forEach(t => t.onclick = () => { chosen.has(t.dataset.id) ? chosen.delete(t.dataset.id) : chosen.add(t.dataset.id); t.setAttribute('aria-pressed', chosen.has(t.dataset.id)); buzz(); });
+    };
+    grid();
+    $('#up', el).onclick = () => pickFiles(rows => { rows.forEach(r => chosen.add(r.id)); if (el.isConnected) grid(); });
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      if (!chosen.size) throw new Error('Select at least one file');
+      const f = read(), at = nextPos(s.id);
+      await api.saveItems([...chosen].map((media_id, k) => ({ screen_id: s.id, media_id, position: at + k, enabled: true, ...f })));
+      el.close(); await reload(); toast('Sent to ' + s.name);
+    });
+  }
+
+  /* One file → many screens. */
+  function mediaSheet(m) {
+    const screens = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
+    const used = db.items.filter(i => i.media_id === m.id).length;
+    const el = sheet('File', `${m.type === 'video' ? `<video class="preview" src="${esc(srcs[m.id])}" controls muted playsinline></video>` : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
+      <p class="note">${esc(m.name)} · ${m.width}×${m.height} · ${(m.size / 1048576).toFixed(1)} MB</p>
+      ${screens.length ? `<h2>Add to screens</h2><div class="group">${screens.map(s => `<button class="row" data-s="${s.id}" aria-pressed="false"><span class="check"></span><span class="grow"><b>${esc(s.name)}</b><span class="sub">${ratio(s)}</span></span></button>`).join('')}</div>${scheduleHTML(blank())}<button class="filled" id="save">Add to Screens</button>` : '<p class="note">Add a screen first.</p>'}
+      <div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete from Library</button></div>`);
+    $$('[data-s]', el).forEach(b => b.onclick = () => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); $('.check', b).textContent = on ? '✓' : ''; buzz(); });
+    if (screens.length) {
+      const read = wireSchedule(el);
+      $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+        const ids = $$('[data-s][aria-pressed=true]', el).map(b => b.dataset.s);
+        if (!ids.length) throw new Error('Select at least one screen');
+        const f = read();
+        await api.saveItems(ids.map(screen_id => ({ screen_id, media_id: m.id, position: nextPos(screen_id), enabled: true, ...f })));
+        el.close(); await reload(); toast(`Sent to ${ids.length} screen${ids.length > 1 ? 's' : ''}`);
+      });
+    }
+    $('#del', el).onclick = () => confirmSheet('Delete File', `This removes the file and takes it off ${used} playlist slot${used === 1 ? '' : 's'}.`, 'Delete File', async () => { await api.deleteMedia(m); delete srcs[m.id]; el.close(); await reload(); });
+  }
+
+  function previewSheet(s) {
+    const list = itemsOf(s.id).filter(i => isLive(i));
+    const el = sheet('Preview', `<div class="hero" style="height:min(60vh,460px)"><div class="shape ${s.orientation}" id="pv">No content</div></div><p class="note">What is live on ${esc(s.name)} right now.</p>`);
+    let n = 0;
+    (function step() {
+      if (!el.isConnected || !list.length) return;
+      const i = list[n++ % list.length], m = media(i.media_id);
+      $('#pv', el).innerHTML = thumb(m, '', i.fit);
+      const v = $('#pv video', el);
+      if (v) { v.src = srcs[m.id]; v.onended = step; v.play().catch(() => setTimeout(step, 5000)); }
+      else setTimeout(step, i.duration * 1000);
+    })();
+  }
+
+  /* ---------- uploads ---------- */
+  function probe(file) {
+    return new Promise((ok, no) => {
+      const url = URL.createObjectURL(file), video = file.type.startsWith('video');
+      const el = document.createElement(video ? 'video' : 'img');
+      const done = (w, h) => { URL.revokeObjectURL(url); ok({ name: file.name, type: video ? 'video' : 'image', width: w, height: h, size: file.size }); };
+      el.onerror = () => { URL.revokeObjectURL(url); no(new Error(`${file.name} can’t be played in a browser. Use JPG, PNG, WebP or MP4 (H.264).`)); };
+      if (video) { el.preload = 'metadata'; el.onloadedmetadata = () => done(el.videoWidth, el.videoHeight); }
+      else el.onload = () => done(el.naturalWidth, el.naturalHeight);
+      el.src = url;
+    });
+  }
+  function pickFiles(after) {
+    const input = $('#file');
+    input.value = '';
+    input.onchange = async () => {
+      const files = [...input.files]; if (!files.length) return;
+      await upload(files, after);
+    };
+    input.click();
+  }
+  async function upload(files, after) {
+    const done = []; let n = 0;
+    const t = $('#toast');
+    for (const f of files) {
+      n++;
+      const show = p => { clearTimeout(tt); t.textContent = `Uploading ${n} of ${files.length} · ${Math.round(p * 100)}%`; t.classList.add('on'); };
+      try { show(0); const meta = await probe(f); const row = await api.upload(f, meta, show); srcs[row.id] = await api.mediaSrc(row); done.push(row); }
+      catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 2500)); }
+    }
+    await reload();
+    if (done.length) { toast(`${done.length} file${done.length > 1 ? 's' : ''} uploaded`); buzz(); after && after(done); }
+  }
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].filter(f => /^(image|video)\//.test(f.type)); if (user && f.length) upload(f); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') { const last = $('#sheets').lastElementChild; last && last.close(); } });
+
+  /* ---------- start ---------- */
+  function login() {
+    const p = page(`<form class="login"><h1>Signage</h1><div class="group"><div class="row"><input id="email" type="email" placeholder="Email" autocomplete="username" required aria-label="Email"></div><div class="row"><input id="pw" type="password" placeholder="Password" autocomplete="current-password" required aria-label="Password"></div></div><button class="filled">Sign In</button></form>`);
+    $('form', p).onsubmit = e => { e.preventDefault(); busy($('.filled', p), async () => { await api.signIn($('#email', p).value.trim(), $('#pw', p).value); await start(); }); };
+  }
+  let started = false;
+  async function start() {
+    user = await api.user();
+    if (!user) return login();
+    await reload();
+    if (started) return; started = true;
+    let t; api.subscribe(() => { clearTimeout(t); t = setTimeout(() => reload().catch(() => {}), 300); });
+    setInterval(() => reload().catch(() => {}), 30000);
+  }
+  start().catch(e => page(`<div class="empty"><b>Can’t Connect</b>${esc(e.message)}<button class="filled" onclick="location.reload()">Try Again</button></div>`));
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

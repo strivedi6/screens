@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Signage Screen</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="screen.webmanifest">
+<link rel="apple-touch-icon" href="icons/screen-180.png">
+<link rel="stylesheet" href="screen.css">
+</head>
+<body>
+<main id="picker" hidden>
+  <div class="box">
+    <h1>Which screen is this?</h1>
+    <p>Choose or type the screen name.</p>
+    <input id="q" type="search" placeholder="Screen name" autocomplete="off" aria-label="Screen name">
+    <div id="list" class="list"></div>
+    <p id="msg" class="foot"></p>
+  </div>
+</main>
+<div id="stage" hidden><div id="idle"></div></div>
+<div id="controls" hidden>
+  <span id="label"></span>
+  <button id="fs">Full Screen</button>
+  <button id="change">Change Screen</button>
+</div>
+<script src="config.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="backend.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+/* Data layer: Supabase when config.js is filled in, otherwise an in-browser demo. */
+(function () {
+  const cfg = window.SIGNAGE_CONFIG || {};
+  const isDemo = !(cfg.supabaseUrl && cfg.supabaseKey);
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID()
+    : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)));
+
+  function demo() {
+    let dbp;
+    const db = () => dbp || (dbp = new Promise((ok, no) => {
+      const r = indexedDB.open('signage-demo', 1);
+      r.onupgradeneeded = () => ['screens', 'media', 'items', 'blobs', 'heartbeats'].forEach(s => r.result.createObjectStore(s, { keyPath: s === 'heartbeats' ? 'screen_id' : 'id' }));
+      r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+    }));
+    const run = async (store, mode, fn) => {
+      const d = await db();
+      return new Promise((ok, no) => {
+        const tx = d.transaction(store, mode); const req = fn(tx.objectStore(store));
+        tx.oncomplete = () => ok(req && req.result); tx.onerror = () => no(tx.error);
+      });
+    };
+    const all = s => run(s, 'readonly', o => o.getAll());
+    const put = (s, v) => run(s, 'readwrite', o => o.put(v));
+    const del = (s, k) => run(s, 'readwrite', o => o.delete(k));
+    const bc = new BroadcastChannel('signage-demo');
+    const ping = () => bc.postMessage(1);
+    const urls = {};
+    return {
+      isDemo: true,
+      async user() { return { email: 'Demo mode' }; },
+      async signIn() {}, async signOut() {},
+      async load() {
+        const [screens, media, items, heartbeats] = await Promise.all([all('screens'), all('media'), all('items'), all('heartbeats')]);
+        return { screens, media, items, heartbeats };
+      },
+      async saveScreen(s) {
+        const list = await all('screens');
+        if (list.some(x => x.id !== s.id && x.name.toLowerCase() === s.name.toLowerCase())) throw new Error('A screen with this name already exists.');
+        const row = { reload_token: 0, rotation: 0, created_at: new Date().toISOString(), ...s, id: s.id || uid() };
+        await put('screens', row); ping(); return row;
+      },
+      async deleteScreen(id) {
+        for (const i of await all('items')) if (i.screen_id === id) await del('items', i.id);
+        await del('screens', id); await del('heartbeats', id); ping();
+      },
+      async saveItems(rows) { for (const r of rows) await put('items', { ...r, id: r.id || uid() }); ping(); },
+      async deleteItem(id) { await del('items', id); ping(); },
+      async upload(file, meta, progress) {
+        const id = uid();
+        await put('blobs', { id, blob: file });
+        const row = { id, path: id, url: '', created_at: new Date().toISOString(), ...meta };
+        await put('media', row); progress && progress(1); ping(); return row;
+      },
+      async deleteMedia(m) {
+        for (const i of await all('items')) if (i.media_id === m.id) await del('items', i.id);
+        await del('media', m.id); await del('blobs', m.id); ping();
+      },
+      async mediaSrc(m) {
+        if (urls[m.id]) return urls[m.id];
+        const r = await run('blobs', 'readonly', o => o.get(m.id));
+        return r ? (urls[m.id] = URL.createObjectURL(r.blob)) : '';
+      },
+      async heartbeat(id) { await put('heartbeats', { screen_id: id, last_seen: new Date().toISOString() }); },
+      subscribe(cb) { bc.onmessage = () => cb(); }
+    };
+  }
+
+  function cloud() {
+    const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey);
+    const check = r => {
+      if (r.error) throw new Error(r.error.code === '23505' ? 'A screen with this name already exists.' : r.error.message);
+      return r.data;
+    };
+    const changed = r => {   // row-level security silently matches 0 rows for non-admins
+      const d = check(r);
+      if (!d || !d.length) throw new Error('Not saved. Is your email listed in the admins table?');
+      return d;
+    };
+    return {
+      isDemo: false,
+      async user() { const { data } = await sb.auth.getSession(); return data.session && data.session.user; },
+      async signIn(email, password) { check(await sb.auth.signInWithPassword({ email, password })); },
+      async signOut() { await sb.auth.signOut(); },
+      async load(admin) {
+        const [screens, media, items] = await Promise.all(['screens', 'media', 'items'].map(async t => check(await sb.from(t).select('*').limit(1000))));
+        const heartbeats = admin ? check(await sb.from('heartbeats').select('*')) : [];
+        return { screens, media, items, heartbeats };
+      },
+      async saveScreen(s) { return changed(await sb.from('screens').upsert({ ...s, id: s.id || uid() }).select())[0]; },
+      async deleteScreen(id) { changed(await sb.from('screens').delete().eq('id', id).select()); },
+      async saveItems(rows) { if (rows.length) changed(await sb.from('items').upsert(rows.map(r => ({ ...r, id: r.id || uid() }))).select()); },
+      async deleteItem(id) { changed(await sb.from('items').delete().eq('id', id).select()); },
+      async upload(file, meta, progress) {
+        if (file.size > 50 * 1024 * 1024) throw new Error(file.name + ' is over 50 MB. Compress it and try again.');
+        const id = uid();
+        const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const path = id + '.' + ext;
+        const { data } = await sb.auth.getSession();
+        await new Promise((ok, no) => {
+          const x = new XMLHttpRequest();
+          x.open('POST', `${cfg.supabaseUrl}/storage/v1/object/media/${path}`);
+          x.setRequestHeader('Authorization', 'Bearer ' + data.session.access_token);
+          x.setRequestHeader('apikey', cfg.supabaseKey);
+          x.setRequestHeader('Content-Type', file.type);
+          x.setRequestHeader('cache-control', 'max-age=31536000');
+          x.upload.onprogress = e => e.lengthComputable && progress && progress(e.loaded / e.total);
+          x.onload = () => x.status < 300 ? ok() : no(new Error('Upload failed: ' + x.responseText));
+          x.onerror = () => no(new Error('Upload failed. Check your connection.'));
+          x.send(file);
+        });
+        const url = sb.storage.from('media').getPublicUrl(path).data.publicUrl;
+        return changed(await sb.from('media').insert({ id, path, url, ...meta }).select())[0];
+      },
+      async deleteMedia(m) {
+        changed(await sb.from('media').delete().eq('id', m.id).select());
+        check(await sb.storage.from('media').remove([m.path]));
+      },
+      async mediaSrc(m) { return m.url; },
+      async heartbeat(id) { await sb.rpc('screen_heartbeat', { p_screen: id }); },
+      subscribe(cb) {
+        const ch = sb.channel('signage');
+        ['screens', 'media', 'items'].forEach(table => ch.on('postgres_changes', { event: '*', schema: 'public', table }, cb));
+        ch.subscribe(status => status === 'SUBSCRIBED' && cb());   // resync after every reconnect
+      }
+    };
+  }
+
+  /* Is this playlist item allowed on screen right now? */
+  function isLive(i, now = new Date()) {
+    if (!i.enabled) return false;
+    if (i.start_at && now < new Date(i.start_at)) return false;
+    if (i.end_at && now >= new Date(i.end_at)) return false;
+    const mins = now.getHours() * 60 + now.getMinutes();
+    const m = t => { const [h, mm] = t.split(':'); return +h * 60 + +mm; };
+    const from = i.time_from ? m(i.time_from) : 0, to = i.time_to ? m(i.time_to) : 1440;
+    let day = now.getDay(), inside;
+    if (from < to) inside = mins >= from && mins < to;
+    else if (from > to) {             // window runs past midnight: belongs to the day it started
+      inside = mins >= from || mins < to;
+      if (mins < to) day = (day + 6) % 7;
+    } else inside = true;
+    return inside && (i.days || []).includes(day);
+  }
+
+  window.Signage = { isLive, api: isDemo ? demo() : cloud() };
+})();

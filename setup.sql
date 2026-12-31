@@ -1,0 +1,94 @@
+-- Signage setup. Run once in Supabase → SQL Editor.
+-- 1) Change the email below to YOUR admin email.
+create table if not exists public.admins (email text primary key);
+insert into public.admins(email) values ('you@example.com') on conflict do nothing;
+
+create table if not exists public.screens (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  orientation text not null default 'landscape' check (orientation in ('landscape','portrait')),
+  rotation int not null default 0 check (rotation in (0,90,270)),
+  reload_token bigint not null default 0,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists screens_name_key on public.screens (lower(name));
+
+create table if not exists public.media (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  type text not null check (type in ('image','video')),
+  path text not null,
+  url text not null,
+  width int, height int, size bigint,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.items (
+  id uuid primary key default gen_random_uuid(),
+  screen_id uuid not null references public.screens(id) on delete cascade,
+  media_id uuid not null references public.media(id) on delete cascade,
+  position int not null default 0,
+  duration int not null default 10 check (duration between 3 and 3600),
+  fit text not null default 'cover' check (fit in ('cover','contain')),
+  sound boolean not null default false,
+  enabled boolean not null default true,
+  start_at timestamptz,
+  end_at timestamptz,
+  days int[] not null default '{0,1,2,3,4,5,6}',
+  time_from text,
+  time_to text
+);
+
+create table if not exists public.heartbeats (
+  screen_id uuid primary key references public.screens(id) on delete cascade,
+  last_seen timestamptz not null default now()
+);
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from admins where lower(email) = lower(auth.jwt() ->> 'email'));
+$$;
+
+create or replace function public.screen_heartbeat(p_screen uuid) returns void
+language sql security definer set search_path = public as $$
+  insert into heartbeats(screen_id, last_seen)
+  select id, now() from screens where id = p_screen
+  on conflict (screen_id) do update set last_seen = now();
+$$;
+
+alter table public.admins enable row level security;
+alter table public.screens enable row level security;
+alter table public.media enable row level security;
+alter table public.items enable row level security;
+alter table public.heartbeats enable row level security;
+
+grant usage on schema public to anon, authenticated;
+grant select on public.screens, public.media, public.items to anon, authenticated;
+grant insert, update, delete on public.screens, public.media, public.items to authenticated;
+grant select on public.heartbeats to authenticated;
+grant execute on function public.screen_heartbeat(uuid) to anon, authenticated;
+grant execute on function public.is_admin() to authenticated;
+
+do $$ declare t text; begin
+  foreach t in array array['screens','media','items'] loop
+    execute format('drop policy if exists read_all on public.%I', t);
+    execute format('create policy read_all on public.%I for select to anon, authenticated using (true)', t);
+    execute format('drop policy if exists admin_write on public.%I', t);
+    execute format('create policy admin_write on public.%I for all to authenticated using (public.is_admin()) with check (public.is_admin())', t);
+    if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
+
+drop policy if exists admin_read on public.heartbeats;
+create policy admin_read on public.heartbeats for select to authenticated using (public.is_admin());
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('media','media', true, 52428800, array['image/*','video/*'])
+on conflict (id) do nothing;
+
+drop policy if exists signage_media_admin on storage.objects;
+create policy signage_media_admin on storage.objects for all to authenticated
+  using (bucket_id = 'media' and public.is_admin())
+  with check (bucket_id = 'media' and public.is_admin());
