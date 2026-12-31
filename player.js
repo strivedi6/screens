@@ -226,6 +226,17 @@
     $("idle").textContent = screen() ? screen().name + "\nNo content scheduled" : "";
     $("idle").style.whiteSpace = "pre-line";
   }
+  let wiping = false;
+  async function wipe() {
+    $("idle").textContent = "Refreshing\u2026";
+    loading.clear();
+    for (const local of blobs.values()) URL.revokeObjectURL(local);
+    blobs.clear();
+    try {
+      await caches.delete(CACHE);
+    } catch (e) {
+    }
+  }
   function sync() {
     const s = screen();
     if (screenId && !s) {
@@ -236,8 +247,18 @@
     layout();
     $("label").textContent = s.name;
     const list = playlist();
+    if (wiping) return;
     if (token !== null && s.reload_token !== token) {
       clearStage();
+      token = s.reload_token;
+      if (token % 2) {
+        wiping = true;
+        wipe().then(() => {
+          wiping = false;
+          sync();
+        });
+        return;
+      }
     }
     token = s.reload_token;
     if (!list.length) {

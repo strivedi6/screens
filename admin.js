@@ -67,54 +67,63 @@
     $('#tabs').hidden = false;
     $('#tabs').innerHTML = [['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
       .map(([k, n]) => `<button data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${icons[k]}<span>${n}</span></button>`).join('');
-    $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = null; openFolder = null; buzz(); render(); scrollTo(0, 0); });
-    const s = tab === 'screens' && db.screens.find(x => x.id === openScreen);
-    const key = tab + (s ? s.id : '') + (tab === 'library' ? openFolder : '');
+    $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openFolder = null; buzz(); render(); scrollTo(0, 0); });
+    const key = tab + (tab === 'screens' ? openScreen : '') + (tab === 'library' ? openFolder : '');
     const app = $('#app'), same = app.dataset.key === key;
     app.dataset.key = key;
-    s ? screenPage(s) : ({ screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
+    ({ screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
     if (same) $('.page', app).style.animation = 'none';
   }
 
   function page(html) { $('#app').innerHTML = `<div class="page">${html}</div>`; return $('#app .page'); }
 
+  /* A bar that stays at the top while the page scrolls. */
+  const topbar = (title, right = '', left = '', below = '') => `<div class="topbar"><div class="navrow">${left}<h1>${title}</h1><span class="acts">${right}</span></div>${below}</div>`;
+  const shapeIcon = s => `<svg class="shapeicon" viewBox="0 0 30 30" aria-label="${ratio(s)}">${s.orientation === 'portrait' ? '<rect x="8" y="2" width="14" height="25" rx="3"/>' : '<rect x="2" y="7" width="26" height="15" rx="3"/>'}</svg>`;
+
+  /* Even token: push (restart the playlist). Odd token: refresh (also download every file again). */
+  const token = refresh => { const t = Date.now(); return t - (t % 2) + (refresh ? 1 : 0); };
+
   function screensPage() {
     const list = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
-    const p = page(`<div class="nav"><span></span><button class="round" id="add" aria-label="Add screen">+</button></div><h1>Screens</h1>` + (list.length ? `<div class="cards">${list.map(s => {
-      const live = itemsOf(s.id).filter(i => isLive(i)), first = live[0];
-      return `<button class="card" data-id="${s.id}"><div class="frame"><div class="shape ${s.orientation}">${first ? thumb(media(first.media_id), '', first.fit) : 'No content'}</div></div>
-        <b>${esc(s.name)}</b><span class="sub"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${live.length} live</span><span class="sub">${ratio(s)}</span></button>`;
-    }).join('')}</div>` : `<div class="empty"><b>No Screens</b>Add your first screen, then open the screen link on the display.<button class="filled" id="add2">Add Screen</button></div>`) + (list.length ? '<div class="buttons"><button class="filled tinted" id="all">Refresh All Screens</button></div>' : ''));
-    const all = $('#all', p);
-    if (all) all.onclick = () => busy(all, async () => {
-      const token = Date.now();
-      for (const s of list) await api.saveScreen({ ...s, reload_token: token });
-      await reload(); toast('Refreshing all screens');
-    });
-    $$('.card', p).forEach(c => c.onclick = () => { openScreen = c.dataset.id; render(); scrollTo(0, 0); });
-    $$('#add,#add2', p).forEach(b => b.onclick = () => screenForm());
-  }
-
-  function screenPage(s) {
-    const items = itemsOf(s.id), first = items.find(i => isLive(i));
-    const p = page(`<div class="nav"><button class="link" id="back">‹ Screens</button><button class="link" id="edit">Edit</button></div>
-      <h1>${esc(s.name)}</h1>
-      <div class="hero"><div class="shape ${s.orientation}">${first ? thumb(media(first.media_id), '', first.fit) : 'No content'}</div></div>
-      <p class="note"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${ratio(s)}</p>
-      <div class="buttons"><button class="filled" id="push">Refresh Screen</button><button class="filled tinted" id="copy">Copy Link</button><button class="filled tinted" id="open">Preview</button></div>
+    const s = list.find(x => x.id === openScreen) || list[0];
+    openScreen = s ? s.id : null;
+    const add = '<button class="round" id="add" aria-label="Add screen">+</button>';
+    if (!s) {
+      const p = page(topbar('Screens', add) + `<div class="empty"><b>No Screens</b>Add your first screen, then open the screen link on the display.<button class="filled" id="add2">Add Screen</button></div>`);
+      $$('#add,#add2', p).forEach(b => b.onclick = () => screenForm());
+      return;
+    }
+    const strip = `<div class="screentabs" role="tablist">${list.map(x => `<button role="tab" data-id="${x.id}" aria-selected="${x.id === s.id}">${shapeIcon(x)}<span><i class="dot ${online(x.id) ? 'on' : ''}"></i>${esc(x.name)}</span></button>`).join('')}</div>`;
+    const items = itemsOf(s.id);
+    const scrolled = $('.screentabs')?.scrollLeft || 0;
+    const p = page(topbar('Screens', `<button class="link" id="edit">Edit</button>${add}`, '', strip) + `
+      <p class="note status"><span class="dot ${online(s.id) ? 'on' : ''}"></span>${online(s.id) ? 'Online' : 'Offline'} · ${ratio(s)}</p>
+      <div class="buttons"><button class="filled" id="push">Push</button><button class="filled tinted" id="refresh">Refresh</button><button class="filled tinted" id="open">Preview</button></div>
       <h2>Playlist</h2>
-      <div class="group">${items.map((i, n) => { const m = media(i.media_id), [c, t] = status(i); return `<div class="row" data-id="${i.id}">${thumb(m, 'thumb')}
+      <div class="group">${items.map((i, n) => { const m = media(i.media_id), [c, t] = status(i); return `<div class="row" data-item="${i.id}">${thumb(m, 'thumb')}
         <button class="grow" data-edit style="text-align:left"><b>${esc(m.name)}</b><span class="sub"><span class="pill ${c}">${t}</span>${esc(summary(i, m))}</span></button>
         <span class="order"><button data-up aria-label="Move up" ${n ? '' : 'disabled'}>▲</button><button data-down aria-label="Move down" ${n < items.length - 1 ? '' : 'disabled'}>▼</button></span></div>`; }).join('')}
         <button class="row action" id="addc">Add Content</button></div>
-      <p class="note">Changes reach the screen automatically. Refresh Screen reloads the content and restarts the playlist. Scheduled times follow the display’s own clock.</p>`);
-    $('#back', p).onclick = () => { openScreen = null; render(); };
+      <p class="note">Changes reach the screen automatically. Push restarts the playlist. Refresh also downloads the files again, for a screen that looks stuck.</p>
+      ${list.length > 1 ? '<div class="buttons"><button class="filled tinted" id="all">Push to All Screens</button></div>' : ''}`);
+    const tabs = $('.screentabs', p);
+    tabs.scrollLeft = scrolled;
+    $$('button', tabs).forEach(b => b.onclick = () => { openScreen = b.dataset.id; buzz(); render(); scrollTo(0, 0); });
+    $('#add', p).onclick = () => screenForm();
     $('#edit', p).onclick = () => screenForm(s);
-    $('#copy', p).onclick = () => copy(playerLink(s));
     $('#open', p).onclick = () => previewSheet(s);
-    $('#push', p).onclick = e => busy(e.currentTarget, async () => { await api.saveScreen({ ...s, reload_token: Date.now() }); await reload(); toast(online(s.id) ? 'Refreshing ' + s.name : 'Saved. The screen updates when it comes online.'); });
+    const send = (btn, refresh, done) => busy(btn, async () => { await api.saveScreen({ ...s, reload_token: token(refresh) }); await reload(); toast(online(s.id) ? done : 'Saved. The screen updates when it comes online.'); });
+    $('#push', p).onclick = e => send(e.currentTarget, false, 'Pushed to ' + s.name);
+    $('#refresh', p).onclick = e => send(e.currentTarget, true, 'Refreshing ' + s.name);
+    const all = $('#all', p);
+    if (all) all.onclick = () => busy(all, async () => {
+      const t = token(false);
+      for (const x of list) await api.saveScreen({ ...x, reload_token: t });
+      await reload(); toast('Pushed to all screens');
+    });
     $('#addc', p).onclick = () => addContent(s);
-    $$('.row[data-id]', p).forEach((row, n) => {
+    $$('.row[data-item]', p).forEach((row, n) => {
       const i = items[n];
       $('[data-edit]', row).onclick = () => itemForm(i);
       const move = async (d, btn) => busy(btn, async () => {
@@ -144,9 +153,10 @@
     const folder = folders().find(f => f.id === openFolder);
     if (!folder) openFolder = null;
     const list = inFolder(openFolder);
+    const up = '<button class="round" id="up" aria-label="Upload">+</button>';
     const head = folder
-      ? `<div class="nav"><button class="link" id="back">‹ Library</button><span><button class="link" id="editf">Edit</button> <button class="round" id="up" aria-label="Upload">+</button></span></div><h1>${esc(folder.name)}</h1>`
-      : `<div class="nav">${db.folders ? '<button class="link" id="newf">New Folder</button>' : '<span></span>'}<button class="round" id="up" aria-label="Upload">+</button></div><h1>Library</h1>`;
+      ? topbar(esc(folder.name), '<button class="link" id="editf">Edit</button>' + up, '<button class="link back" id="back" aria-label="Back to Library">‹</button>')
+      : topbar('Library', (db.folders ? '<button class="link" id="newf">New Folder</button>' : '') + up);
     const rows = !folder && folders().length ? `<div class="group">${folders().map(f => `<button class="row" data-f="${f.id}"><svg class="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span class="grow"><b>${esc(f.name)}</b><span class="sub">${count(inFolder(f.id).length)}</span></span><span class="chev">›</span></button>`).join('')}</div>${list.length ? '<h2>Not in a folder</h2>' : ''}` : '';
     const empty = folder
       ? `<div class="empty"><b>Empty Folder</b>Upload here, or move files in from the library.<button class="filled" id="up2">Upload</button></div>`
@@ -239,7 +249,7 @@
 
   function settingsPage() {
     const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
-    const p = page(`<div class="nav"></div><h1>Settings</h1>
+    const p = page(topbar('Settings') + `
       <h2>Storage</h2><div class="group">
         <div class="row storage"><span class="grow"><span class="bar" role="img" aria-label="${mb(used)} of ${mb(LIMIT)} used"><i style="width:${Math.min(100, used / LIMIT * 100)}%"></i></span>
           <span class="legend"><span><em class="dot used"></em>Used ${mb(used)}</span><span><em class="dot"></em>Free ${mb(Math.max(0, LIMIT - used))}</span></span>
@@ -329,7 +339,8 @@
       <h2>Rotate picture</h2>${segment('rot', [['0', 'None'], ['90', '90° right'], ['270', '90° left']], String(s?.rotation || 0))}
       <p class="note">Use rotation only if a TV is mounted vertically but its player still shows a horizontal picture.</p>
       <button class="filled" id="save">${s ? 'Save' : 'Add Screen'}</button>
-      ${s ? '<div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete Screen</button></div>' : ''}`);
+      ${s ? '<div class="group" style="margin-top:24px"><button class="row action" id="copyscreen">Copy This Screen’s Link</button></div><div class="group" style="margin-top:12px"><button class="row destructive" id="del">Delete Screen</button></div>' : ''}`);
+    if (s) $('#copyscreen', el).onclick = () => copy(playerLink(s));
     const orient = wireSegment(el, 'orient'), rot = wireSegment(el, 'rot');
     $('#save', el).onclick = e => busy(e.currentTarget, async () => {
       const name = $('#name', el).value.trim();
