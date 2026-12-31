@@ -89,6 +89,26 @@ do $$ begin
   end if;
 end $$;
 
+-- when a file stopped being on any playlist (null while in use), for auto-delete
+alter table public.media add column if not exists unused_since timestamptz default now();
+update public.media m set unused_since = null where exists (select 1 from public.items i where i.media_id = m.id);
+create or replace function public.track_media_use() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op <> 'DELETE' then
+    update media set unused_since = null where id = new.media_id and unused_since is not null;
+  end if;
+  if tg_op <> 'INSERT' then
+    update media set unused_since = now() where id = old.media_id and unused_since is null
+      and not exists (select 1 from items where media_id = old.media_id);
+  end if;
+  return null;
+end $$;
+revoke execute on function public.track_media_use() from public, anon, authenticated;
+drop trigger if exists items_track_media_use on public.items;
+create trigger items_track_media_use after insert or update of media_id or delete on public.items
+  for each row execute function public.track_media_use();
+
 do $$ declare t text; begin
   foreach t in array array['screens','media','items'] loop
     execute format('drop policy if exists read_all on public.%I', t);

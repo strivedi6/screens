@@ -188,14 +188,56 @@
     });
   }
 
+  /* ---------- auto-delete ---------- */
+  const WEEK = 7 * 864e5;
+  /* A file is expired when it has been off every screen for a week, or every slot it has ended over a week ago. */
+  function expired() {
+    const cut = Date.now() - WEEK;
+    return db.media.filter(m => {
+      const slots = db.items.filter(i => i.media_id === m.id);
+      if (slots.length) return slots.every(i => i.end_at && new Date(i.end_at) < cut);
+      const since = m.unused_since || (api.isDemo ? m.created_at : null);
+      return !!since && new Date(since) < cut;
+    });
+  }
+  const autoOn = () => { try { return localStorage.getItem('sg-autoclean') === '1'; } catch { return false; } };
+  const setAuto = v => { try { localStorage.setItem('sg-autoclean', v ? '1' : '0'); } catch { } };
+  let cleaning = false;
+  async function cleanup(list) {
+    if (cleaning || !list.length) return;
+    cleaning = true;
+    let n = 0;
+    try {
+      for (const m of list) { await api.deleteMedia(m); delete srcs[m.id]; n++; }
+    } finally {
+      cleaning = false;
+      if (n) { toast(`Deleted ${count(n).replace('file', 'unused file')}`); await reload(); }
+    }
+  }
+
   function settingsPage() {
     const p = page(`<div class="nav"></div><h1>Settings</h1>
+      <h2>Storage</h2><div class="group">
+        <div class="row"><label for="auto" class="grow">Auto-delete unused files<span class="sub">After 7 days off every screen or expired</span></label><input id="auto" class="switch" type="checkbox" ${autoOn() ? 'checked' : ''}></div>
+        <button class="row ${expired().length ? 'destructive' : 'muted'}" id="clean" ${expired().length ? '' : 'disabled'}>${expired().length ? 'Delete ' + count(expired().length) + ' Now' : 'Nothing to Delete'}</button></div>
+      <p class="note">${(db.media.reduce((t, m) => t + (m.size || 0), 0) / 1048576).toFixed(0)} MB used by ${count(db.media.length)}. Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>
       <h2>Screen link</h2><div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
       <p class="note">Open this link on each display and choose its name.</p>
       <h2>Install on your phone</h2><div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>
       <h2>Account</h2><div class="group"><div class="row"><span class="grow">${esc(user.email)}</span></div>${api.isDemo ? '' : '<button class="row destructive" id="out">Sign Out</button>'}</div>
       ${api.isDemo ? '<p class="note warn">Demo mode: content stays in this browser only. Fill in config.js to connect your screens (see README).</p>' : ''}`);
     $('#copy', p).onclick = () => copy(playerLink());
+    const confirmDelete = (title, after) => {
+      const list = expired();
+      confirmSheet(title, `${list.map(m => m.name).join(', ')} will be permanently deleted.`, 'Delete ' + count(list.length), async () => { if (after) after(); await cleanup(list); render(); });
+    };
+    $('#clean', p).onclick = () => confirmDelete('Delete Unused Files');
+    $('#auto', p).onchange = e => {
+      if (!e.target.checked) return setAuto(false);
+      if (!expired().length) { setAuto(true); return toast('Auto-delete is on'); }
+      e.target.checked = false;
+      confirmDelete('Turn On Auto-delete', () => setAuto(true));
+    };
     const out = $('#out', p); if (out) out.onclick = () => busy(out, async () => { await api.signOut(); location.reload(); });
   }
 
@@ -203,7 +245,7 @@
   function sheet(title, html) {
     const el = document.createElement('div');
     el.className = 'scrim';
-    el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header><button class="link" data-close>Cancel</button><span>${esc(title)}</span><span></span></header><div class="body">${html}</div></div>`;
+    el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header><button class="close" data-close aria-label="Close">✕</button></header><div class="body"><h3>${esc(title)}</h3>${html}</div></div>`;
     $('#sheets').appendChild(el);
     el.close = () => { el.remove(); if (!$('#sheets').children.length) document.body.style.overflow = ''; };
     el.onclick = e => { if (e.target === el || e.target.closest('[data-close]')) el.close(); };
@@ -255,6 +297,14 @@
   function wireSchedule(el) {
     $$('[data-d]', el).forEach(b => b.onclick = () => { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); buzz(); });
     const fit = wireSegment(el, 'fit');
+    $$('input[type=datetime-local],input[type=time]', el).forEach(input => {
+      input.insertAdjacentHTML('beforebegin', '<span class="unsetlabel">Not set</span>');
+      input.insertAdjacentHTML('afterend', '<button type="button" class="clear" aria-label="Clear">✕</button>');
+      const sync = () => input.parentNode.classList.toggle('unset', !input.value);
+      input.addEventListener('input', sync); input.addEventListener('change', sync);
+      input.nextElementSibling.onclick = () => { input.value = ''; sync(); buzz(); };
+      sync();
+    });
     return () => {
       const start = $('#start', el).value, end = $('#end', el).value;
       const days = $$('[data-d][aria-pressed=true]', el).map(b => +b.dataset.d);
@@ -398,6 +448,7 @@
     user = await api.user();
     if (!user) return login();
     await reload();
+    if (autoOn()) cleanup(expired()).catch(e => toast(e.message));
     if (started) return; started = true;
     let t; api.subscribe(() => { clearTimeout(t); t = setTimeout(() => reload().catch(() => {}), 300); });
     setInterval(() => reload().catch(() => {}), 30000);
