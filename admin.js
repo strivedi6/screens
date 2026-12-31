@@ -283,6 +283,11 @@
   }
 
   /* ---------- uploads ---------- */
+  /* HEVC (H.265) plays on phones and Macs but not on many TV browsers. */
+  async function isHEVC(file) {
+    const text = new TextDecoder('latin1').decode(await file.arrayBuffer());
+    return /hvc1|hev1/.test(text.slice(Math.max(0, text.lastIndexOf('moov'))));
+  }
   function probe(file) {
     return new Promise((ok, no) => {
       const url = URL.createObjectURL(file), video = file.type.startsWith('video');
@@ -309,7 +314,7 @@
     for (const f of files) {
       n++;
       const show = p => { clearTimeout(tt); t.textContent = `Uploading ${n} of ${files.length} · ${Math.round(p * 100)}%`; t.classList.add('on'); };
-      try { show(0); const meta = await probe(f); const row = await api.upload(f, meta, show); srcs[row.id] = await api.mediaSrc(row); done.push(row); }
+      try { show(0); if (f.type.startsWith('video') && f.size <= 52428800 && await isHEVC(f)) throw new Error(f.name + ' is HEVC (H.265), which many TVs can’t play. Export it as MP4 H.264 and upload again.'); const meta = await probe(f); const row = await api.upload(f, meta, show); srcs[row.id] = await api.mediaSrc(row); done.push(row); }
       catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 2500)); }
     }
     await reload();

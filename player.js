@@ -41,7 +41,7 @@
   }
   let caching = false;
   async function prefetch() {
-    if (api.isDemo || !window.caches || caching) return;
+    if (api.isDemo || !window.caches || caching || !document.querySelector(".layer.on")) return;
     caching = true;
     try {
       const ids = new Set(data.items.filter((i) => i.screen_id === screenId).map((i) => i.media_id));
@@ -93,7 +93,7 @@
     const fail = () => {
       if (mine !== run) return;
       el.remove();
-      if (!document.querySelector(".layer.on")) $("idle").textContent = "Cannot play " + m.name + "\nRetrying\u2026";
+      if (!document.querySelector(".layer.on")) $("idle").textContent = "Cannot play " + m.name + "\nThis TV may not support the file. Use MP4 H.264.\nRetrying\u2026";
       timer = setTimeout(next, 3e3);
     };
     const reveal = () => {
@@ -110,16 +110,25 @@
       el.playsInline = true;
       el.autoplay = true;
       el.preload = "auto";
+      let started = false;
       el.onplaying = () => {
+        started = true;
         clearTimeout(timer);
         reveal();
       };
       el.onended = () => mine === run && next();
+      // a slow first download keeps going as long as data is arriving
+      el.onprogress = () => {
+        if (started || mine !== run) return;
+        clearTimeout(timer);
+        timer = setTimeout(fail, 6e4);
+      };
       el.onwaiting = () => {
+        if (!started) return;
         clearTimeout(timer);
         timer = setTimeout(next, 2e4);
       };
-      timer = setTimeout(fail, 3e4);
+      timer = setTimeout(fail, 6e4);
     } else {
       el.alt = "";
       el.onload = () => {
