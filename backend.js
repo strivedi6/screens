@@ -183,6 +183,12 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       async deleteItem(id) {
         changed(await sb.from("items").delete().eq("id", id).select());
       },
+      async usage() {
+        const { data, error } = await sb.functions.invoke("usage", { body: {} });
+        if (error) throw new Error("Could not read usage. Try again.");
+        if (data.error) throw new Error(data.error);
+        return data;
+      },
       // resolves to null for people who may not manage users
       async manageUsers(body) {
         const { data, error } = await sb.functions.invoke("admin-users", { body });

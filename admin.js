@@ -470,11 +470,35 @@
     });
   }
 
+  /* Read at most every 5 minutes: the page redraws often. */
+  let usageCache = null, usageAt = 0;
+  async function showUsage(box) {
+    try {
+      if (!usageCache || Date.now() - usageAt > 300000) { usageAt = Date.now(); usageCache = api.usage(); }
+      const u = await usageCache;
+      if (u.setup) usageCache = null;
+      box.innerHTML = u.setup ? `<div class="group"><div class="row"><span class="grow"><b>One-time setup needed</b><span class="sub">Supabase only shares this figure with a usage token.</span></span></div></div>
+        <h2>Steps, on a computer</h2><div class="group">
+        <a class="row action" href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener">1. Create a fine-grained token</a>
+        <div class="row"><span class="grow">2. Give it only the Billing read permission, for the Screens organization</span></div>
+        <a class="row action" href="https://supabase.com/dashboard/project/yyjnfxxxbxemweoorpfh/functions/secrets" target="_blank" rel="noopener">3. Save it as a secret named USAGE_TOKEN</a></div>
+        <p class="note">Paste the token only into Supabase. Do not send it in a chat or email.</p>`
+        : `<div class="group">${u.parts.map(x => `<div class="row storage"><span class="grow"><b style="text-transform:capitalize">${esc(x.name)}</b>
+          <span class="bar"><i style="width:${Math.min(100, x.gb / 5 * 100)}%"></i></span>
+          <span class="legend"><span><em class="dot used"></em>Used ${x.gb.toFixed(2)} GB</span><span><em class="dot"></em>Left ${Math.max(0, 5 - x.gb).toFixed(2)} GB</span></span></span></div>`).join('')}</div>
+          <p class="note">Since ${new Date(u.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}, against the free plan’s 5 GB for each type. Supabase figures can lag, and its billing cycle may start on another day.</p>`;
+    } catch (e) {
+      usageCache = null;
+      box.innerHTML = `<div class="group"><div class="row"><span class="grow">${esc(e.message)}</span></div></div>`;
+    }
+  }
+
   function settingsPage() {
     const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
     if (!api.isDemo && users === undefined) { users = null; loadUsers().catch(e => { users = undefined; toast(e.message); }); }
     const sections = {
       storage: ['Storage', `${mb(used)} of 1 GB used`],
+      ...(api.isDemo ? {} : { usage: ['Monthly Downloads', 'What your screens have used'] }),
       link: ['Screen Link', 'For your TVs and displays'],
       install: ['Install on Your Phone', 'iPhone, iPad and Android'],
       ...(users ? { users: ['Users', `${users.length} ${users.length === 1 ? 'person' : 'people'}`] } : {}),
@@ -496,6 +520,8 @@
         <div class="row"><label for="auto" class="grow">Auto-delete unused files<span class="sub">After 7 days off every screen or expired</span></label><input id="auto" class="switch" type="checkbox" ${autoOn() ? 'checked' : ''}></div>
         <button class="row ${gone.length ? 'destructive' : 'muted'}" id="clean" ${gone.length ? '' : 'disabled'}>${gone.length ? 'Delete ' + count(gone.length) + ' Now' : 'Nothing to Delete'}</button></div>
         <p class="note">Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>`,
+      usage: () => `<div id="usage"><div class="group"><div class="row"><span class="spin"></span><span class="grow">Reading from Supabase…</span></div></div></div>
+        <div class="group" style="margin-top:12px"><a class="row action" href="https://supabase.com/dashboard/org/qhifdpfievvvfrmtuzcs/usage" target="_blank" rel="noopener">Open Supabase Usage Page</a></div>`,
       link: () => `<div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
         <p class="note">Open this link on each display and choose its name.</p>`,
       install: () => `<div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>`,
@@ -505,6 +531,7 @@
     };
     const p = page(topbar(sections[openSetting][0], '', '<button class="link back" id="back" aria-label="Back to Settings">‹</button>') + body[openSetting]());
     $('#back', p).onclick = () => { openSetting = null; buzz(); render(); };
+    if ($('#usage', p)) showUsage($('#usage', p));
     if ($('#copy', p)) $('#copy', p).onclick = () => copy(playerLink());
     if ($('#adduser', p)) $('#adduser', p).onclick = userForm;
     $$('[data-user]', p).forEach(b => b.onclick = () => confirmSheet('Remove User', `${b.dataset.user} will lose access and their account will be deleted.`, 'Remove User', async () => { await api.manageUsers({ action: 'remove', email: b.dataset.user }); await loadUsers(); }));

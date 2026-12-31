@@ -26,6 +26,7 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
 .chips button{flex:none;padding:5px 12px;border-radius:999px;background:var(--fill);font-size:13px}
 .chips button[aria-pressed=true]{background:var(--blue);color:#fff}
 .chips button.link{background:none;color:var(--blue)}
+a.row{color:var(--blue);text-decoration:none}
 .page{height:100%;display:flex;flex-direction:column}
 .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:4px max(16px,calc((100% - 888px)/2)) calc(110px + env(safe-area-inset-bottom))}
 .topbar{flex:none;padding:calc(6px + env(safe-area-inset-top)) max(16px,calc((100% - 888px)/2)) 8px;background:var(--bg)}
