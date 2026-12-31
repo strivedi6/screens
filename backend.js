@@ -150,7 +150,6 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       async load(admin) {
         const [screens, media, items] = await Promise.all(["screens", "media", "items"].map(async (t) => check(await sb.from(t).select("*").limit(1e3))));
         const heartbeats = admin ? check(await sb.from("heartbeats").select("*")) : [];
-        // null until the folders table from setup.sql exists
         const folders = admin ? (await sb.from("folders").select("*")).data : [];
         return { screens, media, items, heartbeats, folders };
       },
@@ -165,6 +164,17 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       async deleteItem(id) {
         changed(await sb.from("items").delete().eq("id", id).select());
+      },
+      // resolves to null for people who may not manage users
+      async manageUsers(body) {
+        const { data, error } = await sb.functions.invoke("admin-users", { body });
+        if (error) {
+          const status = error.context && error.context.status;
+          if (status === 403 && body.action === "list") return null;
+          throw new Error("Could not reach user management. Try again.");
+        }
+        if (data.error) throw new Error(data.error);
+        return data;
       },
       async saveFolder(f) {
         const r = await sb.from("folders").upsert(__spreadProps(__spreadValues({}, f), { id: f.id || uid() })).select();

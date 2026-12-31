@@ -89,6 +89,12 @@ button.row:active{background:var(--fill)}
 .row.unset input,.row.unset input::-webkit-datetime-edit,.row.unset input::-webkit-datetime-edit-fields-wrapper,.row.unset input::-webkit-datetime-edit-text,.row.unset input::-webkit-datetime-edit-month-field,.row.unset input::-webkit-datetime-edit-day-field,.row.unset input::-webkit-datetime-edit-year-field,.row.unset input::-webkit-datetime-edit-hour-field,.row.unset input::-webkit-datetime-edit-minute-field,.row.unset input::-webkit-datetime-edit-ampm-field,.row.unset input::-webkit-date-and-time-value{color:var(--sec)}
 .row.unset input{opacity:.55}
 .muted{color:var(--sec);justify-content:center}
+.bar{display:block;height:14px;border-radius:7px;background:var(--fill);overflow:hidden;margin:4px 0 8px}
+.bar i{display:block;height:100%;min-width:6px;background:var(--red);border-radius:7px}
+.legend{display:flex;justify-content:space-between;font-size:15px;margin-bottom:2px}
+.dot.used{background:var(--red)}
+.legend .dot:not(.used){background:var(--fill)}
+.remove{color:var(--red);min-height:32px}
 .sheet .body{overflow:auto;padding:0 16px calc(24px + env(safe-area-inset-bottom))}
 .sheet h2:first-child{margin-top:8px}
 .preview{display:block;max-width:100%;max-height:220px;margin:0 auto;border-radius:10px;background:#000}

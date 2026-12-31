@@ -215,18 +215,48 @@
     }
   }
 
+  const LIMIT = 1024 ** 3; // Supabase free plan file storage
+  const mb = b => b >= LIMIT ? (b / LIMIT).toFixed(2) + ' GB' : Math.round(b / 1048576) + ' MB';
+
+  /* ---------- users ---------- */
+  let users; // undefined: not asked yet, null: not allowed
+  async function loadUsers() {
+    const r = await api.manageUsers({ action: 'list' });
+    users = r && r.users;
+    if (tab === 'settings') render();
+  }
+  function userForm() {
+    const el = sheet('Add User', `
+      <div class="group"><div class="row"><input id="uemail" type="email" placeholder="Email" aria-label="Email" autocomplete="off" autocapitalize="off"></div>
+        <div class="row"><input id="upass" type="password" placeholder="Password (8+ characters)" aria-label="Password" autocomplete="new-password"></div></div>
+      <p class="note">They can manage screens, content and folders. They cannot add or remove users. Give them the password yourself.</p>
+      <button class="filled" id="save">Add User</button>`);
+    $('#save', el).onclick = e => busy(e.currentTarget, async () => {
+      await api.manageUsers({ action: 'create', email: $('#uemail', el).value, password: $('#upass', el).value });
+      el.close(); await loadUsers(); toast('User added');
+    });
+  }
+
   function settingsPage() {
+    const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
     const p = page(`<div class="nav"></div><h1>Settings</h1>
       <h2>Storage</h2><div class="group">
+        <div class="row storage"><span class="grow"><span class="bar" role="img" aria-label="${mb(used)} of ${mb(LIMIT)} used"><i style="width:${Math.min(100, used / LIMIT * 100)}%"></i></span>
+          <span class="legend"><span><em class="dot used"></em>Used ${mb(used)}</span><span><em class="dot"></em>Free ${mb(Math.max(0, LIMIT - used))}</span></span>
+          <span class="sub">${count(db.media.length)} · ${(used / LIMIT * 100).toFixed(1)}% of 1 GB</span></span></div>
         <div class="row"><label for="auto" class="grow">Auto-delete unused files<span class="sub">After 7 days off every screen or expired</span></label><input id="auto" class="switch" type="checkbox" ${autoOn() ? 'checked' : ''}></div>
         <button class="row ${expired().length ? 'destructive' : 'muted'}" id="clean" ${expired().length ? '' : 'disabled'}>${expired().length ? 'Delete ' + count(expired().length) + ' Now' : 'Nothing to Delete'}</button></div>
-      <p class="note">${(db.media.reduce((t, m) => t + (m.size || 0), 0) / 1048576).toFixed(0)} MB used by ${count(db.media.length)}. Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>
+      <p class="note">Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>
       <h2>Screen link</h2><div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
       <p class="note">Open this link on each display and choose its name.</p>
       <h2>Install on your phone</h2><div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>
+      ${users ? `<h2>Users</h2><div class="group">${users.map(u => `<div class="row"><span class="grow"><b>${esc(u.email)}</b><span class="sub">${u.can_manage_users ? 'Manages users' : 'Editor'}</span></span>${u.can_manage_users ? '' : `<button class="link remove" data-user="${esc(u.email)}">Remove</button>`}</div>`).join('')}<button class="row action" id="adduser">Add User</button></div>` : ''}
       <h2>Account</h2><div class="group"><div class="row"><span class="grow">${esc(user.email)}</span></div>${api.isDemo ? '' : '<button class="row destructive" id="out">Sign Out</button>'}</div>
       ${api.isDemo ? '<p class="note warn">Demo mode: content stays in this browser only. Fill in config.js to connect your screens (see README).</p>' : ''}`);
     $('#copy', p).onclick = () => copy(playerLink());
+    if (!api.isDemo && users === undefined) { users = null; loadUsers().catch(e => { users = undefined; toast(e.message); }); }
+    if ($('#adduser', p)) $('#adduser', p).onclick = userForm;
+    $$('[data-user]', p).forEach(b => b.onclick = () => confirmSheet('Remove User', `${b.dataset.user} will lose access and their account will be deleted.`, 'Remove User', async () => { await api.manageUsers({ action: 'remove', email: b.dataset.user }); await loadUsers(); }));
     const confirmDelete = (title, after) => {
       const list = expired();
       confirmSheet(title, `${list.map(m => m.name).join(', ')} will be permanently deleted.`, 'Delete ' + count(list.length), async () => { if (after) after(); await cleanup(list); render(); });

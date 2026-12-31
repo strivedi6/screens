@@ -2,6 +2,9 @@
 -- 1) Change the email below to YOUR admin email.
 create table if not exists public.admins (email text primary key);
 insert into public.admins(email) values ('you@example.com') on conflict do nothing;
+-- who may add and remove users from the admin app (needs supabase/functions/admin-users deployed)
+alter table public.admins add column if not exists can_manage_users boolean not null default false;
+update public.admins set can_manage_users = true where email = 'you@example.com';
 
 create table if not exists public.screens (
   id uuid primary key default gen_random_uuid(),
