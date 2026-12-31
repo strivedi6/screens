@@ -3,7 +3,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  const DAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
   let db = { screens: [], media: [], items: [], heartbeats: [], folders: [], sections: [] };
   let openSection = null;
   const closed = new Set((() => { try { return JSON.parse(localStorage.getItem('sg-closed')) || []; } catch { return []; } })());
@@ -187,7 +187,7 @@
   }
 
   /* Tick lists of screens, grouped by section with a select-all per section. */
-  const pickRow = (s, on, sub) => `<button class="row" data-s="${s.id}" aria-pressed="${!!on}"><span class="check">${on ? '✓' : ''}</span><span class="grow"><b>${esc(s.name)}</b><span class="sub">${esc(sub)}</span></span></button>`;
+  const pickRow = (s, on, sub) => `<button class="row" data-s="${s.id}" aria-pressed="${!!on}"><span class="check">${on ? '✓' : ''}</span>${shapeIcon(s)}<span class="grow"><b>${esc(s.name)}</b><span class="sub">${esc(sub)}</span></span></button>`;
   const setPick = (b, on) => { b.setAttribute('aria-pressed', on); $('.check', b).textContent = on ? '✓' : ''; };
   const picked = el => $$('[data-s][aria-pressed=true]', el).map(b => b.dataset.s);
   const wirePicks = el => $$('[data-s]', el).forEach(b => b.onclick = () => { setPick(b, b.getAttribute('aria-pressed') !== 'true'); buzz(); });
