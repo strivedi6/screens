@@ -43,11 +43,11 @@
         res = await cache.match(url);
       } catch (e) {
       }
-      const saved = !!res;
+      const saved2 = !!res;
       if (!res) res = await fetch(url);
       if (!res.ok) return url;
       const blob = await res.blob();
-      if (!saved && cache) {
+      if (!saved2 && cache) {
         try {
           await cache.put(url, new Response(blob, { headers: { "Content-Type": blob.type } }));
         } catch (e) {
@@ -58,6 +58,14 @@
       return local;
     } catch (e) {
       return url;
+    }
+  }
+  async function saved(m) {
+    if (blobs.has(m.url)) return true;
+    try {
+      return !!await (await caches.open(CACHE)).match(m.url);
+    } catch (e) {
+      return false;
     }
   }
   const ready = (m) => Promise.race([source(m), new Promise((ok) => setTimeout(() => ok(m.url), 18e4))]);
@@ -177,7 +185,8 @@
       };
     }
     document.querySelectorAll("video.layer").forEach((v) => v.loop = true);
-    local = await ready(m);
+    local = api.isDemo || document.querySelector(".layer.on") || await saved(m) ? await ready(m) : m.url;
+    if (mine !== run) return;
     if (mine !== run) return;
     if (m.type === "video") {
       document.querySelectorAll("video.layer").forEach(drop);
