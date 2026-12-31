@@ -7,6 +7,17 @@ body{background:var(--bg);color:var(--label);font:17px/1.35 -apple-system,BlinkM
 button,input,select{font:inherit;color:inherit}
 button{background:none;border:0;cursor:pointer;touch-action:manipulation}
 button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.welcome{background:linear-gradient(135deg,#007aff,#5856d6);color:#fff;border-radius:16px;padding:20px 18px}
+.welcome b{display:block;font-size:22px;line-height:1.25}.welcome span{font-size:13px;opacity:.85}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:var(--card);border-radius:12px;padding:12px;text-align:left;min-width:0}
+.stat b{display:block;font-size:22px;white-space:nowrap}.stat span{display:block;font-size:12px;color:var(--sec)}
+.stat.warn b{color:var(--red)}
+.buttons.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0}.buttons.two button{margin:0}
+.alert{background:rgba(255,149,0,.12)}.alert.bad{background:rgba(255,59,48,.12)}
+.alert i{flex:none;width:24px;height:24px;border-radius:50%;background:var(--orange);color:#fff;font-style:normal;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center}
+.alert.bad i{background:var(--red)}
+.strip{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
 .page{height:100%;display:flex;flex-direction:column}
 .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:4px max(16px,calc((100% - 888px)/2)) calc(110px + env(safe-area-inset-bottom))}
 .topbar{flex:none;padding:calc(6px + env(safe-area-inset-top)) max(16px,calc((100% - 888px)/2)) 8px;background:var(--bg)}

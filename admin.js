@@ -5,7 +5,8 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   let db = { screens: [], media: [], items: [], heartbeats: [], folders: [] };
-  let tab = 'screens', openScreen = null, openFolder = null, openSetting = null, user = null, seq = 0;
+  let lastSync = null, syncError = false;
+  let tab = 'home', openScreen = null, openFolder = null, openSetting = null, user = null, seq = 0;
   const srcs = {};
 
   const buzz = () => navigator.vibrate && navigator.vibrate(10);
@@ -22,8 +23,11 @@
 
   async function reload() {
     const mine = ++seq;
-    const fresh = await api.load(true);
+    let fresh;
+    try { fresh = await api.load(true); }
+    catch (e) { if (mine === seq && lastSync) { syncError = true; render(); } throw e; }
     if (mine !== seq) return;
+    lastSync = Date.now(); syncError = false;
     for (const m of fresh.media) if (!srcs[m.id]) srcs[m.id] = await api.mediaSrc(m);
     db = fresh; render();
   }
@@ -56,6 +60,7 @@
 
   /* ---------- pages ---------- */
   const icons = {
+    home: '<svg viewBox="0 0 24 24"><path d="M3 11l9-7.5 9 7.5M5 9.5V20a1 1 0 001 1h4v-6h4v6h4a1 1 0 001-1V9.5"/></svg>',
     screens: '<svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>',
     library: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3.5"/><circle cx="8.5" cy="8.5" r="1.8"/><path d="M21 15l-5-5L5 21"/></svg>',
     settings: '<svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.8"/><circle cx="8" cy="17" r="2.8"/></svg>'
@@ -66,12 +71,12 @@
     document.body.classList.add('in');
     $('#tabs').hidden = false;
     if (!$('#tabs button')) {
-      $('#tabs').innerHTML = [['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
+      $('#tabs').innerHTML = [['home', 'Home'], ['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
         .map(([k, n]) => `<button data-tab="${k}">${icons[k]}<span>${n}</span></button>`).join('');
       $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = openFolder = openSetting = null; buzz(); render(); });
     }
     $$('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-    ({ screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
+    ({ home: homePage, screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
   }
 
   /* The top bar stays put and only the part below it scrolls. Pictures and videos already
@@ -111,6 +116,77 @@
 
   /* Even token: push (restart the playlist). Odd token: refresh (also download every file again). */
   const token = refresh => { const t = Date.now(); return t - (t % 2) + (refresh ? 1 : 0); };
+
+  const firstName = () => {
+    const n = user.user_metadata?.name || String(user.email || '').split(/[@._+\-\d]/)[0];
+    return n ? n[0].toUpperCase() + n.slice(1) : 'there';
+  };
+  const clock = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const go = (to, screen = null) => { tab = to; openScreen = screen; openFolder = openSetting = null; buzz(); render(); };
+
+  /* Everything that needs a person, worst first. */
+  function problems(screens, used) {
+    const out = [];
+    if (syncError) out.push({ bad: true, title: 'Sync failed', text: 'Showing data from ' + clock(lastSync) + '. Tap to try again.', retry: true });
+    for (const s of screens.filter(s => !online(s.id))) {
+      const h = db.heartbeats.find(x => x.screen_id === s.id);
+      const missed = s.reload_token && (!h || new Date(h.last_seen) < s.reload_token);
+      out.push({ bad: true, title: s.name + ' is offline', text: (h ? 'Last seen ' + fmt(h.last_seen) : 'Never connected') + (missed ? ' · has not received your last push' : ''), screen: s.id });
+    }
+    const full = used / LIMIT;
+    if (full >= 0.8) out.push({ bad: full >= 0.95, title: full >= 0.95 ? 'Storage almost full' : 'Storage running low', text: mb(Math.max(0, LIMIT - used)) + ' left', storage: true });
+    for (const s of screens) {
+      const live = itemsOf(s.id).filter(i => isLive(i));
+      const last = live.length && live.every(i => i.end_at) ? Math.max(...live.map(i => +new Date(i.end_at))) : 0;
+      if (!live.length) out.push({ title: s.name + ' has nothing to show', text: 'Add content or check its schedule', screen: s.id });
+      else if (last && last - Date.now() < 3 * 86400000) out.push({ title: s.name + ' content ends soon', text: 'Goes blank after ' + fmt(last), screen: s.id });
+    }
+    return out;
+  }
+
+  function homePage() {
+    const screens = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
+    const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
+    const up = screens.filter(s => online(s.id)).length;
+    const alerts = problems(screens, used);
+    const h = new Date().getHours();
+    const hello = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    const offline = screens.length - up;
+    const state = syncError ? 'Sync failed' : !screens.length ? 'No screens yet' : offline ? `${offline} of ${screens.length} screens offline` : 'All Screens Online';
+    const stat = (id, label, value, sub, warn) => `<button class="stat ${warn ? 'warn' : ''}" data-stat="${id}"><span>${label}</span><b>${value}</b><span>${sub}</span></button>`;
+    const recent = newest(db.media).slice(0, 6);
+    const slid = $('.strip')?.scrollLeft || 0;
+    const p = page(topbar('Home') + `
+      <div class="welcome"><b>${hello}, ${esc(firstName())}</b><span>${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
+      ${alerts.length ? `<h2>Needs attention</h2><div class="group">${alerts.map((a, n) => `<button class="row alert ${a.bad ? 'bad' : ''}" data-alert="${n}"><i>!</i><span class="grow"><b>${esc(a.title)}</b><span class="sub">${esc(a.text)}</span></span><span class="chev">›</span></button>`).join('')}</div>` : ''}
+      <h2>Overview</h2><div class="stats">
+        ${stat('screens', 'Screens', `${up}/${screens.length}`, 'connected', offline > 0)}
+        ${stat('library', 'Media', db.media.length, db.media.length === 1 ? 'file' : 'files')}
+        ${stat('storage', 'Storage', mb(used), 'of 1 GB', used / LIMIT >= 0.8)}</div>
+      <h2>Quick actions</h2><div class="buttons two"><button class="filled" id="qadd">Add Content</button><button class="filled tinted" id="qman">Manage Screens</button></div>
+      <h2>Recent content</h2>${recent.length ? `<div class="strip">${recent.map(m => tile(m, (m.type === 'video' ? '▶ ' : '') + shape(m))).join('')}</div>` : '<p class="note">Nothing uploaded yet.</p>'}
+      <h2>System status</h2><div class="group"><div class="row"><span class="dot ${syncError || offline ? 'used' : screens.length ? 'on' : ''}"></span><span class="grow"><b>${state}</b><span class="sub">Last synchronized ${lastSync ? clock(lastSync) : 'never'}</span></span></div></div>`);
+    if ($('.strip', p)) $('.strip', p).scrollLeft = slid;
+    $$('[data-alert]', p).forEach(b => b.onclick = () => {
+      const a = alerts[b.dataset.alert];
+      if (a.retry) return busy(b, async () => { await reload(); toast('Synchronized'); });
+      if (a.storage) { go('settings'); openSetting = 'storage'; return render(); }
+      go('screens', a.screen);
+    });
+    $$('[data-stat]', p).forEach(b => b.onclick = () => {
+      const k = b.dataset.stat;
+      if (k !== 'storage') return go(k);
+      tab = 'settings'; openSetting = 'storage'; buzz(); render();
+    });
+    $$('.tile', p).forEach(t => t.onclick = () => mediaSheet(media(t.dataset.id)));
+    $('#qman', p).onclick = () => go('screens');
+    $('#qadd', p).onclick = () => {
+      if (!screens.length) { go('screens'); return screenForm(); }
+      if (screens.length === 1) return addContent(screens[0]);
+      const el = sheet('Add Content To', `<div class="group">${screens.map(s => `<button class="row screenrow" data-s="${s.id}">${shapeIcon(s)}<span class="grow"><b>${esc(s.name)}</b><span class="sub">${ratio(s)}</span></span><span class="chev">›</span></button>`).join('')}</div>`);
+      $$('[data-s]', el).forEach(b => b.onclick = () => { el.close(); addContent(screens.find(s => s.id === b.dataset.s)); });
+    };
+  }
 
   function screensPage() {
     const list = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
