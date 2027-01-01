@@ -364,6 +364,14 @@
     }, 4e3);
   }
   ["pointerdown", "mousemove", "keydown"].forEach((e) => addEventListener(e, controls));
+  // Browsers only allow full screen from a press, so any press while playing brings it back.
+  ["pointerdown", "keydown"].forEach((e) => addEventListener(e, (ev) => {
+    if ($("stage").hidden || ev.key === "Escape") return;
+    try {
+      fullscreen();
+    } catch (x) {
+    }
+  }));
   $("fs").onclick = fullscreen;
   $("change").onclick = pick;
   $("q").oninput = renderList;
