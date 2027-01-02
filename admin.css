@@ -132,6 +132,30 @@ button.row:active{background:var(--fill)}
 .dot.used{background:var(--red)}
 .legend .dot:not(.used){background:var(--fill)}
 .remove{color:var(--red);min-height:32px}
+.panel{background:var(--card);border-radius:26px;padding:20px 18px;margin-bottom:12px;text-align:left}
+.panel .bar{margin:12px 0 4px}
+.big{font-size:44px;font-weight:700;line-height:1.1}
+.big small{font-size:24px}
+.big.red{color:var(--red)}
+.say{margin:6px 0 0;font-weight:600}
+.say span{color:var(--sec)}
+.big-head{font-size:22px;font-weight:700;text-transform:none;letter-spacing:0;margin-top:24px}
+.panel hr{border:0;border-top:.5px solid var(--sep);margin:16px 0}
+.figures{display:flex;gap:48px;color:var(--sec);font-weight:600;font-size:15px}
+.figures b{display:block;font-size:28px}
+.figures .now,.axis .now{color:var(--blue)}
+.chart{margin-top:16px}
+.plot{position:relative;display:flex;gap:12px;height:140px}
+.plot span{position:relative;flex:1;max-width:32px}
+.plot span i{position:absolute;left:0;right:0;bottom:0;border-radius:7px;min-height:4px}
+.plot .all,.key em{background:var(--fill)}
+.plot .part,.key em.part{background:color-mix(in srgb,var(--sec) 55%,transparent)}
+.plot .now i{background:var(--blue)}
+.plot .avg{position:absolute;left:0;right:0;height:3px;background:var(--sep)}
+.axis{display:flex;gap:12px;margin-top:6px;font-size:13px;font-weight:600;color:var(--sec)}
+.axis span{flex:1;max-width:32px;text-align:center}
+.key{display:flex;gap:18px;margin-top:14px;font-size:13px;color:var(--sec)}
+.key em{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
 .sheet .body{overflow:auto;padding:0 16px calc(24px + env(safe-area-inset-bottom))}
 .sheet h2:first-child{margin-top:8px}
 .preview{display:block;max-width:100%;max-height:220px;margin:0 auto;border-radius:10px;background:#000}

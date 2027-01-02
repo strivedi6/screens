@@ -133,6 +133,11 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         const r = await run("blobs", "readonly", (o) => o.get(m.id));
         return r ? urls[m.id] = URL.createObjectURL(r.blob) : "";
       },
+      async downloads() {
+        return [];
+      },
+      async downloaded() {
+      },
       async heartbeat(id) {
         await put("heartbeats", { screen_id: id, last_seen: (/* @__PURE__ */ new Date()).toISOString() });
       },
@@ -183,10 +188,9 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       async deleteItem(id) {
         changed(await sb.from("items").delete().eq("id", id).select());
       },
-      async usage() {
-        const { data, error } = await sb.functions.invoke("usage", { body: {} });
+      async downloads(since) {
+        const { data, error } = await sb.from("downloads").select("*").gte("hour", since).order("hour").limit(1e3);
         if (error) throw new Error("Could not read usage. Try again.");
-        if (data.error) throw new Error(data.error);
         return data;
       },
       // resolves to null for people who may not manage users
@@ -252,6 +256,9 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       },
       async heartbeat(id) {
         await sb.rpc("screen_heartbeat", { p_screen: id });
+      },
+      async downloaded(id, bytes) {
+        await sb.rpc("screen_downloaded", { p_screen: id, p_bytes: bytes });
       },
       subscribe(cb) {
         const ch = sb.channel("signage");

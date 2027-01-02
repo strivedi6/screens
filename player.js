@@ -47,6 +47,8 @@
       if (!res) res = await fetch(url);
       if (!res.ok) return url;
       const blob = await res.blob();
+      if (!saved2 && !api.isDemo && screenId) api.downloaded(screenId, blob.size).catch(() => {
+      });
       if (!saved2 && cache) {
         try {
           await cache.put(url, new Response(blob, { headers: { "Content-Type": blob.type } }));

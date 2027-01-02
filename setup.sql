@@ -127,6 +127,25 @@ end $$;
 drop policy if exists admin_read on public.heartbeats;
 create policy admin_read on public.heartbeats for select to authenticated using (public.is_admin());
 
+-- Bytes the screens have downloaded, one row per hour, for the Storage & Usage page.
+create table if not exists public.downloads (
+  hour timestamptz primary key,
+  bytes bigint not null default 0
+);
+create or replace function public.screen_downloaded(p_screen uuid, p_bytes bigint) returns void
+language sql security definer set search_path = public as $$
+  insert into downloads(hour, bytes)
+  select date_trunc('hour', now()), p_bytes from screens
+  where id = p_screen and p_bytes between 1 and 52428800
+  on conflict (hour) do update set bytes = downloads.bytes + excluded.bytes;
+$$;
+alter table public.downloads enable row level security;
+revoke all on public.downloads from anon, authenticated;
+grant select on public.downloads to authenticated;
+grant execute on function public.screen_downloaded(uuid, bigint) to anon, authenticated;
+drop policy if exists admin_read on public.downloads;
+create policy admin_read on public.downloads for select to authenticated using (public.is_admin());
+
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('media','media', true, 52428800, array['image/*','video/*'])
 on conflict (id) do nothing;

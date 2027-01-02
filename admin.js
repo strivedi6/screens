@@ -470,35 +470,59 @@
     });
   }
 
-  /* Read at most every 5 minutes: the page redraws often. */
-  let usageCache = null, usageAt = 0;
+  /* Laid out like iPhone's Battery page. Downloads are counted by the screens, per hour. */
+  let dl = null, dlAt = 0;
+  const gb = b => b >= LIMIT ? (b / LIMIT).toFixed(2) + ' GB' : b >= 10485760 || !b ? Math.round(b / 1048576) + ' MB' : (b / 1048576).toFixed(1) + ' MB';
   async function showUsage(box) {
     try {
-      if (!usageCache || Date.now() - usageAt > 300000) { usageAt = Date.now(); usageCache = api.usage(); }
-      const u = await usageCache;
-      if (u.setup) usageCache = null;
-      box.innerHTML = u.setup ? `<div class="group"><div class="row"><span class="grow"><b>One-time setup needed</b><span class="sub">Supabase only shares this figure with a usage token.</span></span></div></div>
-        <h2>Steps, on a computer</h2><div class="group">
-        <a class="row action" href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener">1. Create a fine-grained token</a>
-        <div class="row"><span class="grow">2. Give it only the Billing read permission, for the Screens organization</span></div>
-        <a class="row action" href="https://supabase.com/dashboard/project/yyjnfxxxbxemweoorpfh/functions/secrets" target="_blank" rel="noopener">3. Save it as a secret named USAGE_TOKEN</a></div>
-        <p class="note">Paste the token only into Supabase. Do not send it in a chat or email.</p>`
-        : `<div class="group">${u.parts.map(x => `<div class="row storage"><span class="grow"><b style="text-transform:capitalize">${esc(x.name)}</b>
-          <span class="bar"><i style="width:${Math.min(100, x.gb / 5 * 100)}%"></i></span>
-          <span class="legend"><span><em class="dot used"></em>Used ${x.gb.toFixed(2)} GB</span><span><em class="dot"></em>Left ${Math.max(0, 5 - x.gb).toFixed(2)} GB</span></span></span></div>`).join('')}</div>
-          <p class="note">Since ${new Date(u.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}, against the free plan’s 5 GB for each type. Supabase figures can lag, and its billing cycle may start on another day.</p>`;
+      if (!dl || Date.now() - dlAt > 60000) {
+        const now = new Date();
+        dlAt = Date.now();
+        dl = api.downloads(new Date(Math.min(new Date(now.getFullYear(), now.getMonth(), 1), new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7))).toISOString());
+      }
+      box.innerHTML = usageHtml(await dl);
     } catch (e) {
-      usageCache = null;
-      box.innerHTML = `<div class="group"><div class="row"><span class="grow">${esc(e.message)}</span></div></div>`;
+      dl = null;
+      box.innerHTML = `<div class="panel">${esc(e.message)}</div>`;
     }
+  }
+  function usageHtml(rows) {
+    const now = new Date(), midnight = n => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n);
+    const first = rows.length ? Math.min(...rows.map(r => +new Date(r.hour))) : Infinity;
+    const days = [7, 6, 5, 4, 3, 2, 1, 0].map(n => {
+      const from = midnight(n), to = midnight(n - 1);
+      const mine = rows.filter(r => new Date(r.hour) >= from && new Date(r.hour) < to);
+      const sum = list => list.reduce((t, r) => t + Number(r.bytes), 0);
+      return { from, all: sum(mine), byNow: sum(mine.filter(r => new Date(r.hour).getHours() <= now.getHours())), counted: +to > first };
+    });
+    const today = days[7], before = days.slice(0, 7).filter(d => d.counted);
+    const mean = k => before.length ? before.reduce((t, d) => t + d[k], 0) / before.length : 0;
+    const usual = mean('byNow'), average = mean('all'), at = clock(now);
+    const say = !rows.length ? 'No downloads counted yet. Screens report each file they fetch.'
+      : !before.length ? 'Counting has just started. A comparison appears tomorrow.'
+      : Math.abs(today.byNow - usual) <= Math.max(usual * 0.15, 1048576) ? `Screens have downloaded a similar amount today as they usually do by ${at}.`
+      : `Screens have downloaded ${today.byNow > usual ? 'more' : 'less'} today than they usually do by ${at}.`;
+    const top = Math.max(1, average, ...days.map(d => d.all));
+    const pc = v => (v / top * 100).toFixed(1) + '%';
+    const month = rows.filter(r => new Date(r.hour) >= new Date(now.getFullYear(), now.getMonth(), 1)).reduce((t, r) => t + Number(r.bytes), 0);
+    const cap = 5 * LIMIT;
+    return `<div class="panel"><p class="say">${say}</p><hr>
+        <div class="figures"><span>Average<b>${before.length ? gb(average) : '–'}</b></span><span class="now">Today<b>${gb(today.all)}</b></span></div>
+        <div class="chart" role="img" aria-label="Downloads for the last 8 days">
+          <div class="plot">${average ? `<i class="avg" style="bottom:${pc(average)}"></i>` : ''}${days.map((d, n) => `<span class="${n === 7 ? 'now' : ''}" title="${d.from.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}: ${gb(d.all)}">${d.all ? `<i class="all" style="height:${pc(d.all)}"></i>` : ''}${d.byNow ? `<i class="part" style="height:${pc(d.byNow)}"></i>` : ''}</span>`).join('')}</div>
+          <div class="axis">${days.map((d, n) => `<span class="${n === 7 ? 'now' : ''}">${'SMTWTFS'[d.from.getDay()]}</span>`).join('')}</div></div>
+        <div class="key"><span><em></em>All Day</span><span><em class="part"></em>Daily by ${at}</span></div></div>
+      <h2 class="big-head">This Month</h2>
+      <div class="panel"><div class="big">${gb(month)}</div><p class="say">of 5 GB downloads<span> · ${gb(Math.max(0, cap - month))} left</span></p>
+        <span class="bar"><i style="width:${month ? Math.min(100, month / cap * 100) : 0}%;${month ? '' : 'min-width:0'}"></i></span></div>
+      <p class="note">Counted by your screens, so it is an estimate. A screen starts counting once its page has been reloaded. Supabase’s own page has the official figure.</p>`;
   }
 
   function settingsPage() {
     const used = db.media.reduce((t, m) => t + (m.size || 0), 0);
     if (!api.isDemo && users === undefined) { users = null; loadUsers().catch(e => { users = undefined; toast(e.message); }); }
     const sections = {
-      storage: ['Storage', `${mb(used)} of 1 GB used`],
-      ...(api.isDemo ? {} : { usage: ['Monthly Downloads', 'What your screens have used'] }),
+      storage: ['Storage & Usage', `${mb(used)} of 1 GB used`],
       link: ['Screen Link', 'For your TVs and displays'],
       install: ['Install on Your Phone', 'iPhone, iPad and Android'],
       ...(users ? { users: ['Users', `${users.length} ${users.length === 1 ? 'person' : 'people'}`] } : {}),
@@ -512,16 +536,17 @@
     }
     const gone = expired();
     const body = {
-      storage: () => `<div class="group">
-        <div class="row storage"><span class="grow"><span class="bar" role="img" aria-label="${mb(used)} of ${mb(LIMIT)} used"><i style="width:${Math.min(100, used / LIMIT * 100)}%"></i></span>
-          <span class="legend"><span><em class="dot used"></em>Used ${mb(used)}</span><span><em class="dot"></em>Free ${mb(Math.max(0, LIMIT - used))}</span></span>
-          <span class="sub">${count(db.media.length)} · ${(used / LIMIT * 100).toFixed(1)}% of 1 GB</span></span></div></div>
+      storage: () => `<div class="panel"><div class="big red">${Math.round(used / LIMIT * 100)}<small>%</small></div>
+          <p class="say">${mb(used)} used<span>: ${mb(Math.max(0, LIMIT - used))} free of 1 GB</span></p>
+          <span class="bar" role="img" aria-label="${mb(used)} of ${mb(LIMIT)} used"><i style="width:${Math.min(100, used / LIMIT * 100)}%"></i></span>
+          <p class="say"><span>${count(db.media.length)}</span></p></div>
+        <h2 class="big-head">Daily Usage</h2>
+        <div id="usage"><div class="panel"><span class="spin"></span></div></div>
+        <div class="group" style="margin-top:12px"><a class="row action" href="https://supabase.com/dashboard/org/qhifdpfievvvfrmtuzcs/usage" target="_blank" rel="noopener">Open Supabase Usage Page</a></div>
         <h2>Cleanup</h2><div class="group">
         <div class="row"><label for="auto" class="grow">Auto-delete unused files<span class="sub">After 7 days off every screen or expired</span></label><input id="auto" class="switch" type="checkbox" ${autoOn() ? 'checked' : ''}></div>
         <button class="row ${gone.length ? 'destructive' : 'muted'}" id="clean" ${gone.length ? '' : 'disabled'}>${gone.length ? 'Delete ' + count(gone.length) + ' Now' : 'Nothing to Delete'}</button></div>
         <p class="note">Auto-delete runs when you open the admin on this device. Deleted files cannot be restored.</p>`,
-      usage: () => `<div id="usage"><div class="group"><div class="row"><span class="spin"></span><span class="grow">Reading from Supabase…</span></div></div></div>
-        <div class="group" style="margin-top:12px"><a class="row action" href="https://supabase.com/dashboard/org/qhifdpfievvvfrmtuzcs/usage" target="_blank" rel="noopener">Open Supabase Usage Page</a></div>`,
       link: () => `<div class="group"><button class="row" id="copy"><span class="grow"><b>Copy screen link</b><span class="sub">${esc(playerLink())}</span></span><span class="chev">›</span></button></div>
         <p class="note">Open this link on each display and choose its name.</p>`,
       install: () => `<div class="group"><div class="row"><span class="grow">iPhone / iPad<span class="sub">Safari → Share → Add to Home Screen</span></span></div><div class="row"><span class="grow">Android<span class="sub">Chrome → menu ⋮ → Install app</span></span></div></div>`,
