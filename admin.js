@@ -78,9 +78,10 @@
     if (!$('#tabs button')) {
       $('#tabs').innerHTML = [['home', 'Home'], ['screens', 'Screens'], ['library', 'Library'], ['settings', 'Settings']]
         .map(([k, n]) => `<button data-tab="${k}">${icons[k]}<span>${n}</span></button>`).join('');
-      $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = openFolder = openSetting = null; buzz(); render(); });
+      $$('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; openScreen = openFolder = openSetting = selected = null; buzz(); render(); });
     }
     $$('#tabs button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+    document.body.classList.toggle('selecting', tab === 'library' && !!selected);
     ({ home: homePage, screens: screensPage, library: libraryPage, settings: settingsPage })[tab]();
   }
 
@@ -127,7 +128,7 @@
     return n ? n[0].toUpperCase() + n.slice(1) : 'there';
   };
   const clock = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  const go = (to, screen = null) => { tab = to; openScreen = screen; openFolder = openSetting = null; buzz(); render(); };
+  const go = (to, screen = null) => { tab = to; openScreen = screen; openFolder = openSetting = selected = null; buzz(); render(); };
 
   /* ---------- screen sections (a hotel, a floor) ---------- */
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
@@ -242,8 +243,7 @@
     const offline = screens.length - up;
     const state = syncError ? 'Sync failed' : !screens.length ? 'No screens yet' : offline ? `${offline} of ${screens.length} screens offline` : 'All Screens Online';
     const stat = (id, label, value, sub, warn) => `<button class="stat ${warn ? 'warn' : ''}" data-stat="${id}"><span>${label}</span><b>${value}</b><span>${sub}</span></button>`;
-    const recent = newest(db.media).slice(0, 6);
-    const slid = $('.strip')?.scrollLeft || 0;
+    const recent = newest(db.media).slice(0, 4);
     const p = page(topbar('Home') + `
       <div class="welcome"><b>${hello}, ${esc(firstName())}</b><span>${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
       ${alerts.length ? `<h2>Needs attention</h2><div class="group">${alerts.map((a, n) => `<button class="row alert ${a.bad ? 'bad' : ''}" data-alert="${n}"><i>!</i><span class="grow"><b>${esc(a.title)}</b><span class="sub">${esc(a.text)}</span></span><span class="chev">›</span></button>`).join('')}</div>` : ''}
@@ -252,9 +252,8 @@
         ${stat('library', 'Media', db.media.length, db.media.length === 1 ? 'file' : 'files')}
         ${stat('storage', 'Storage', mb(used), 'of 1 GB', used / LIMIT >= 0.8)}</div>
       <h2>Quick actions</h2><div class="buttons two"><button class="filled" id="qadd">Add Content</button><button class="filled tinted" id="qman">Manage Screens</button></div>
-      <h2>Recent content</h2>${recent.length ? `<div class="strip">${recent.map(m => tile(m, (m.type === 'video' ? '▶ ' : '') + shape(m))).join('')}</div>` : '<p class="note">Nothing uploaded yet.</p>'}
+      <h2>Recent content</h2>${recent.length ? tiles(recent) : '<p class="note">Nothing uploaded yet.</p>'}
       <h2>System status</h2><div class="group"><div class="row"><span class="dot ${syncError || offline ? 'used' : screens.length ? 'on' : ''}"></span><span class="grow"><b>${state}</b><span class="sub">Last synchronized ${lastSync ? clock(lastSync) : 'never'}</span></span></div></div>`);
-    if ($('.strip', p)) $('.strip', p).scrollLeft = slid;
     $$('[data-alert]', p).forEach(b => b.onclick = () => {
       const a = alerts[b.dataset.alert];
       if (a.retry) return busy(b, async () => { await reload(); toast('Synchronized'); });
@@ -372,32 +371,108 @@
     const known = [['16:9', 16 / 9], ['9:16', 9 / 16], ['4:3', 4 / 3], ['3:4', 3 / 4], ['3:2', 3 / 2], ['2:3', 2 / 3], ['4:5', 4 / 5], ['5:4', 5 / 4], ['1:1', 1]].find(k => Math.abs(r - k[1]) / k[1] < 0.02);
     return known ? known[0] : m.width + '×' + m.height;
   }
-  const tile = (m, label, extra = '') => `<button class="tile" data-id="${m.id}" style="--ar:${aspect(m)}" aria-label="${esc(m.name)}" ${extra}>${thumb(m)}${label ? `<span>${label}</span>` : ''}</button>`;
-  const tiles = list => `<div class="tiles">${newest(list).map(m => tile(m, (m.type === 'video' ? '▶ ' : '') + shape(m))).join('')}</div>`;
+  const size = b => !b ? '0 KB' : b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
+  const day = d => d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'numeric', year: '2-digit' }) : '';
+  /* The picture keeps its own shape inside an equal-sized box, as in the iOS Files app. */
+  const pic = m => `<span class="pic"><span class="shot ${aspect(m) >= 4 / 3 ? 'wide' : 'tall'}" style="aspect-ratio:${aspect(m)}">${thumb(m)}${m.type === 'video' ? '<i class="play">▶</i>' : ''}</span></span>`;
+  const tile = (m, extra = '', note = '') => `<button class="tile" data-id="${m.id}" aria-label="${esc(m.name)}" ${extra}>${pic(m)}<b>${esc(m.name)}</b><span class="sub">${day(m.created_at)}</span><span class="sub">${size(m.size)}${note ? ' · ' + note : ''}</span></button>`;
+  const tiles = (list, extra) => `<div class="tiles">${list.map(m => tile(m, extra ? extra(m) : '')).join('')}</div>`;
+
+  /* ---------- library: view, sorting, selecting ---------- */
+  const prefs = Object.assign({ view: 'icons', sort: 'date', dir: -1 }, (() => { try { return JSON.parse(localStorage.getItem('sg-library')) || {}; } catch { return {}; } })());
+  const savePrefs = () => { try { localStorage.setItem('sg-library', JSON.stringify(prefs)); } catch { } };
+  const SORTS = { name: ['Name', 'A to Z', 'Z to A'], kind: ['Kind', 'A to Z', 'Z to A'], date: ['Date', 'Oldest to Newest', 'Newest to Oldest'], size: ['Size', 'Smallest to Largest', 'Largest to Smallest'] };
+  let selected = null; // a Set while selecting
+  const ext = m => (String(m.name).split('.').pop() || '').toLowerCase();
+  const sorted = list => list.slice().sort((a, b) => {
+    const k = prefs.sort;
+    const d = k === 'date' ? String(a.created_at).localeCompare(String(b.created_at)) : k === 'size' ? (a.size || 0) - (b.size || 0) : k === 'kind' ? ext(a).localeCompare(ext(b)) : 0;
+    return (d || byName(a, b)) * prefs.dir;
+  });
+  const folderIcon = '<svg class="folder" viewBox="0 0 48 40" aria-hidden="true"><path class="back" d="M2 7a4 4 0 014-4h11l5 5h20a4 4 0 014 4v4H2z"/><rect x="2" y="11" width="44" height="27" rx="4"/></svg>';
+  const check = '<i class="check">✓</i>';
 
   function libraryPage() {
     const folder = folders().find(f => f.id === openFolder);
     if (!folder) openFolder = null;
-    const list = inFolder(openFolder);
-    const up = '<button class="round" id="up" aria-label="Upload">+</button>';
-    const head = folder
-      ? topbar(esc(folder.name), '<button class="link" id="editf">Edit</button>' + up, '<button class="link back" id="back" aria-label="Back to Library">‹</button>')
-      : topbar('Library', (db.folders ? '<button class="link" id="newf">New Folder</button>' : '') + up);
-    const rows = !folder && folders().length ? `<div class="group">${folders().map(f => `<button class="row" data-f="${f.id}"><svg class="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg><span class="grow"><b>${esc(f.name)}</b><span class="sub">${count(inFolder(f.id).length)}</span></span><span class="chev">›</span></button>`).join('')}</div>${list.length ? '<h2>Not in a folder</h2>' : ''}` : '';
-    const empty = folder
-      ? `<div class="empty"><b>Empty Folder</b>Upload here, or move files in from the library.<button class="filled" id="up2">Upload</button></div>`
-      : folders().length ? '' : `<div class="empty"><b>No Photos or Videos</b>Upload once, then use on any screen.<button class="filled" id="up2">Upload</button></div>`;
-    const move = folder && db.media.some(m => m.folder_id !== folder.id) ? '<div class="buttons"><button class="filled tinted" id="movein">Move Files Here</button></div>' : '';
-    const p = page(head + rows + (list.length ? tiles(list) : empty) + move);
+    const files = sorted(inFolder(openFolder));
+    if (selected) selected.forEach(id => { if (!files.some(m => m.id === id)) selected.delete(id); });
+    const list = prefs.view === 'list';
+    const inside = folder ? [] : folders().sort((a, b) => prefs.sort === 'name' ? byName(a, b) * prefs.dir : prefs.sort === 'date' ? String(a.created_at).localeCompare(String(b.created_at)) * prefs.dir : byName(a, b));
+    const title = folder ? esc(folder.name) : 'Library';
+    const head = selected
+      ? topbar(selected.size ? selected.size + ' Selected' : 'Select', '<button class="link strong" id="done">Done</button>', '<button class="link" id="selall">Select All</button>')
+      : topbar(title, '<button class="round" id="more" aria-label="More options" aria-haspopup="menu">⋯</button><button class="round" id="up" aria-label="Upload">+</button>', folder ? '<button class="link back" id="back" aria-label="Back to Library">‹</button>' : '');
+    const mark = m => selected ? `aria-pressed="${selected.has(m.id)}"` : '';
+    const fileRow = m => `<button class="row file" data-id="${m.id}" ${mark(m)}>${selected ? check : ''}${pic(m)}<span class="grow"><b>${esc(m.name)}</b><span class="sub">${day(m.created_at)} - ${size(m.size)}</span></span></button>`;
+    const group = (name, items) => !items.length ? '' : `<h2 class="kind">${name}</h2>` + (list
+      ? `<div class="rows">${items.map(fileRow).join('')}</div>`
+      : `<div class="tiles">${items.map(m => tile(m, mark(m)).replace('<span class="pic">', (selected ? check : '') + '<span class="pic">')).join('')}</div>`);
+    const dirs = !inside.length || selected ? '' : '<h2 class="kind">Folders</h2>' + (list
+      ? `<div class="rows">${inside.map(f => `<button class="row file" data-f="${f.id}"><span class="pic">${folderIcon}</span><span class="grow"><b>${esc(f.name)}</b><span class="sub">${day(f.created_at)} - ${count(inFolder(f.id).length)}</span></span><span class="chev">›</span></button>`).join('')}</div>`
+      : `<div class="tiles">${inside.map(f => `<button class="tile" data-f="${f.id}"><span class="pic">${folderIcon}</span><b>${esc(f.name)}</b><span class="sub">${count(inFolder(f.id).length)}</span></button>`).join('')}</div>`);
+    const empty = files.length || inside.length ? '' : `<div class="empty"><b>${folder ? 'Empty Folder' : 'No Photos or Videos'}</b>${folder ? 'Upload here, or move files in from the library.' : 'Upload once, then use on any screen.'}<button class="filled" id="up2">Upload</button></div>`;
+    const tools = selected ? `<div class="toolbar"><button class="link" id="pmove" ${selected.size && db.folders ? '' : 'disabled'}>Move</button><button class="link danger" id="pdel" ${selected.size ? '' : 'disabled'}>Delete</button></div>` : '';
+    const p = page(head + dirs + group('Images', files.filter(m => m.type !== 'video')) + group('Videos', files.filter(m => m.type === 'video')) + empty + tools);
+    if (tools) p.append($('.toolbar', p));
     const open = id => { openFolder = id; render(); };
     $$('#up,#up2', p).forEach(b => b.onclick = () => pickFiles(null, openFolder));
     $$('[data-f]', p).forEach(b => b.onclick = () => open(b.dataset.f));
-    $$('.tile', p).forEach(t => t.onclick = () => mediaSheet(media(t.dataset.id)));
-    if (folder) {
-      $('#back', p).onclick = () => open(null);
-      $('#editf', p).onclick = () => folderForm(folder);
-      if (move) $('#movein', p).onclick = () => moveSheet(folder);
-    } else if (db.folders) $('#newf', p).onclick = () => folderForm();
+    $$('[data-id]', p).forEach(t => t.onclick = () => {
+      if (!selected) return mediaSheet(media(t.dataset.id));
+      selected.has(t.dataset.id) ? selected.delete(t.dataset.id) : selected.add(t.dataset.id); buzz(); render();
+    });
+    if (selected) {
+      $('#done', p).onclick = () => { selected = null; render(); };
+      $('#selall', p).onclick = () => { files.forEach(m => selected.add(m.id)); render(); };
+      $('#pmove', p).onclick = () => moveTo([...selected]);
+      $('#pdel', p).onclick = () => deleteMany([...selected]);
+      return;
+    }
+    if (folder) $('#back', p).onclick = () => open(null);
+    $('#more', p).onclick = () => libraryMenu(folder, files);
+  }
+
+  function libraryMenu(folder, files) {
+    const el = document.createElement('div');
+    el.className = 'menuscrim';
+    const item = (act, label, on, sub = '', off = false) => `<button role="menuitem" data-act="${act}" ${off ? 'disabled' : ''}><i>${on ? '✓' : ''}</i><span>${label}${sub ? `<small>${sub}</small>` : ''}</span></button>`;
+    const elsewhere = folder && db.media.some(m => m.folder_id !== folder.id);
+    el.innerHTML = `<div class="menu" role="menu">
+      ${item('select', 'Select', false, '', !files.length)}
+      ${folder ? item('editf', 'Rename or Delete Folder') + item('movein', 'Move Files Here', false, '', !elsewhere) : db.folders ? item('newf', 'New Folder') : ''}
+      <hr>${item('icons', 'Icons', prefs.view === 'icons')}${item('list', 'List', prefs.view === 'list')}
+      <hr>${Object.entries(SORTS).map(([k, [n, asc, desc]]) => item('sort-' + k, n, prefs.sort === k, prefs.sort === k ? (prefs.dir > 0 ? asc : desc) : '')).join('')}</div>`;
+    el.close = () => el.remove();
+    el.onclick = e => {
+      const b = e.target.closest('[data-act]');
+      if (!b) { if (e.target === el) el.close(); return; }
+      const act = b.dataset.act;
+      el.close(); buzz();
+      if (act === 'newf') return folderForm();
+      if (act === 'editf') return folderForm(folder);
+      if (act === 'movein') return moveSheet(folder);
+      if (act === 'select') selected = new Set();
+      else if (act.startsWith('sort-')) {
+        const k = act.slice(5);
+        prefs.dir = prefs.sort === k ? -prefs.dir : k === 'date' || k === 'size' ? -1 : 1;
+        prefs.sort = k; savePrefs();
+      } else { prefs.view = act; savePrefs(); }
+      render();
+    };
+    $('#sheets').appendChild(el);
+  }
+
+  function moveTo(ids) {
+    const el = sheet('Move ' + count(ids.length), `<div class="group">${folders().map(f => `<button class="row" data-to="${f.id}">${folderIcon}<span class="grow"><b>${esc(f.name)}</b></span></button>`).join('')}<button class="row action" data-to="">Library (no folder)</button></div>`);
+    $$('[data-to]', el).forEach(b => b.onclick = () => busy(b, async () => { await api.moveMedia(ids, b.dataset.to || null); selected = null; el.close(); await reload(); toast('Moved'); }));
+  }
+  function deleteMany(ids) {
+    const slots = db.items.filter(i => ids.includes(i.media_id)).length;
+    confirmSheet('Delete ' + count(ids.length), `This removes ${ids.length === 1 ? 'the file' : 'these files'} and takes ${ids.length === 1 ? 'it' : 'them'} off ${slots} playlist slot${slots === 1 ? '' : 's'}.`, 'Delete ' + count(ids.length), async () => {
+      try { for (const id of ids) { const m = media(id); if (m) { await api.deleteMedia(m); delete srcs[id]; } } }
+      finally { selected = null; await reload(); }
+    });
   }
 
   function folderForm(f) {
@@ -416,7 +491,7 @@
 
   function moveSheet(folder) {
     const chosen = new Set();
-    const el = sheet('Move Files Here', `<h2>Tap to select</h2><div class="tiles">${newest(db.media.filter(m => m.folder_id !== folder.id)).map(m => tile(m, shape(m), 'aria-pressed="false"')).join('')}</div><button class="filled" id="save">Move to ${esc(folder.name)}</button>`);
+    const el = sheet('Move Files Here', `<h2>Tap to select</h2><div class="tiles">${newest(db.media.filter(m => m.folder_id !== folder.id)).map(m => tile(m, 'aria-pressed="false"')).join('')}</div><button class="filled" id="save">Move to ${esc(folder.name)}</button>`);
     $$('.tile', el).forEach(t => t.onclick = () => { chosen.has(t.dataset.id) ? chosen.delete(t.dataset.id) : chosen.add(t.dataset.id); t.setAttribute('aria-pressed', chosen.has(t.dataset.id)); buzz(); });
     $('#save', el).onclick = e => busy(e.currentTarget, async () => {
       if (!chosen.size) throw new Error('Select at least one file');
@@ -577,35 +652,6 @@
     const out = $('#out', p); if (out) out.onclick = () => busy(out, async () => { await api.signOut(); location.reload(); });
   }
 
-  /* ---------- justified thumbnails: every row fills the width, every file keeps its shape ---------- */
-  function justify() {
-    $$('.tiles').forEach(box => {
-      const list = $$('.tile', box), W = box.clientWidth, GAP = 6;
-      if (!W || !list.length) return;
-      const target = W < 600 ? 140 : 170;
-      const ar = t => +t.style.getPropertyValue('--ar') || 1;
-      const height = row => (W - GAP * (row.length - 1)) / row.reduce((s, t) => s + ar(t), 0);
-      const rows = [];
-      let row = [];
-      for (const t of list) { row.push(t); if (height(row) <= target) { rows.push(row); row = []; } }
-      if (row.length) {
-        if (rows.length && height(row) > target * 1.4) rows[rows.length - 1].push(...row);
-        else rows.push(row);
-      }
-      for (const r of rows) {
-        const h = height(r);
-        let left = W - GAP * (r.length - 1);
-        r.forEach((t, n) => {
-          const w = n === r.length - 1 ? left : Math.floor(h * ar(t));
-          left -= w;
-          t.style.width = w + 'px'; t.style.height = Math.round(h) + 'px';
-        });
-      }
-    });
-  }
-  new MutationObserver(justify).observe(document.body, { childList: true, subtree: true });
-  addEventListener('resize', justify);
-
   /* ---------- sheets ---------- */
   function sheet(title, html) {
     const el = document.createElement('div');
@@ -709,7 +755,7 @@
       const pick = $('#pick', el)?.value;
       $('#grid', el).innerHTML = newest(db.media.filter(m => !pick || m.folder_id === pick)).map(m => {
         const fits = (m.width >= m.height) === (s.orientation === 'landscape');
-        return tile(m, fits ? '' : 'Other shape', `aria-pressed="${chosen.has(m.id)}"`);
+        return tile(m, `aria-pressed="${chosen.has(m.id)}"`, fits ? '' : 'Other shape');
       }).join('') || '<p class="note">Nothing here yet. Upload a file.</p>';
       $$('.tile', el).forEach(t => t.onclick = () => { chosen.has(t.dataset.id) ? chosen.delete(t.dataset.id) : chosen.add(t.dataset.id); t.setAttribute('aria-pressed', chosen.has(t.dataset.id)); buzz(); });
     };
@@ -729,7 +775,7 @@
     const screens = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
     const used = db.items.filter(i => i.media_id === m.id).length;
     const el = sheet('File', `${m.type === 'video' ? player(m) : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
-      <p class="note">${esc(m.name)} · ${m.width}×${m.height} · ${(m.size / 1048576).toFixed(1)} MB</p>
+      <p class="note">${esc(m.name)} · ${m.width}×${m.height} · ${size(m.size)}</p>
       ${folders().length ? `<div class="group" style="margin-top:12px"><div class="row"><label for="folder">Folder</label><select id="folder"><option value="">None</option>${folders().map(f => `<option value="${f.id}" ${f.id === m.folder_id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div></div>` : ''}
       ${screens.length ? `<h2>Add to screens</h2>${groupedPicks()}${scheduleHTML(blank())}<button class="filled" id="save">Add to Screens</button>` : '<p class="note">Add a screen first.</p>'}
       <div class="group" style="margin-top:24px"><button class="row destructive" id="del">Delete from Library</button></div>`);
