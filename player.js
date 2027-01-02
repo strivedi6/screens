@@ -44,7 +44,7 @@
       } catch (e) {
       }
       const saved2 = !!res;
-      if (!res) res = await fetch(url);
+      if (!res) res = await fetch(url + (url.indexOf("?") < 0 ? "?dl=1" : "&dl=1"));
       if (!res.ok) return url;
       const blob = await res.blob();
       if (!saved2 && !api.isDemo && screenId) api.downloaded(screenId, blob.size).catch(() => {
@@ -201,6 +201,25 @@
       el.play().catch(fail);
     });
   }
+  /* A looping video that is still streaming downloads itself again every time round.
+     Move it to the saved copy as soon as there is one, and count what it streams. */
+  const tries = /* @__PURE__ */ new Map();
+  function fromSaved(video, item) {
+    const m = data.media.find((x) => x.id === item.media_id);
+    if (api.isDemo || !m) return;
+    const local = blobs.get(m.url);
+    if (local) {
+      if (video.src !== local) video.src = local;
+      return;
+    }
+    if (video.src.indexOf("blob:") === 0) return;
+    api.downloaded(screenId, m.size).catch(() => {
+    });
+    if ((tries.get(m.url) || 0) < 3 && !loading.has(m.url)) {
+      tries.set(m.url, (tries.get(m.url) || 0) + 1);
+      source(m);
+    }
+  }
   function next() {
     const list = playlist();
     if (!list.length) return idle();
@@ -212,6 +231,7 @@
     if (only && keyOf(item) === currentKey && video) {
       current = item;
       if (video.tagName === "VIDEO") {
+        fromSaved(video, item);
         video.currentTime = 0;
         video.play().catch(() => {
         });
