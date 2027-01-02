@@ -127,6 +127,9 @@ end $$;
 drop policy if exists admin_read on public.heartbeats;
 create policy admin_read on public.heartbeats for select to authenticated using (public.is_admin());
 
+-- A small picture for each video, so the admin never downloads videos just to list them.
+alter table public.media add column if not exists thumb text;
+
 -- Bytes the screens have downloaded, one row per hour, for the Storage & Usage page.
 create table if not exists public.downloads (
   hour timestamptz primary key,

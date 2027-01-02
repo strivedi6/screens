@@ -122,6 +122,16 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         ping();
         return row;
       },
+      async saveThumb(m, blob) {
+        const url = await new Promise((ok) => {
+          const r = new FileReader();
+          r.onload = () => ok(r.result);
+          r.readAsDataURL(blob);
+        });
+        const row = (await all("media")).filter((x) => x.id === m.id)[0];
+        if (row) await put("media", Object.assign({}, row, { thumb: url }));
+        ping();
+      },
       async deleteMedia(m) {
         for (const i of await all("items")) if (i.media_id === m.id) await del("items", i.id);
         await del("media", m.id);
@@ -247,9 +257,14 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         const url = sb.storage.from("media").getPublicUrl(path).data.publicUrl;
         return changed(await sb.from("media").insert(__spreadValues({ id, path, url }, meta)).select())[0];
       },
+      async saveThumb(m, blob) {
+        const path = "t-" + m.id + ".jpg";
+        check(await sb.storage.from("media").upload(path, blob, { upsert: true, cacheControl: "31536000", contentType: "image/jpeg" }));
+        changed(await sb.from("media").update({ thumb: sb.storage.from("media").getPublicUrl(path).data.publicUrl }).eq("id", m.id).select());
+      },
       async deleteMedia(m) {
         changed(await sb.from("media").delete().eq("id", m.id).select());
-        check(await sb.storage.from("media").remove([m.path]));
+        check(await sb.storage.from("media").remove([m.path, "t-" + m.id + ".jpg"]));
       },
       async mediaSrc(m) {
         return m.url;

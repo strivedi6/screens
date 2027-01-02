@@ -32,6 +32,7 @@
     lastSync = Date.now(); syncError = false;
     for (const m of fresh.media) if (!srcs[m.id]) srcs[m.id] = await api.mediaSrc(m);
     db = fresh; render();
+    makeThumbs().catch(() => {});
   }
 
   /* ---------- helpers ---------- */
@@ -39,9 +40,11 @@
   const itemsOf = sid => db.items.filter(i => i.screen_id === sid && media(i.media_id)).sort((a, b) => a.position - b.position);
   const online = sid => { const h = db.heartbeats.find(x => x.screen_id === sid); return h && Date.now() - new Date(h.last_seen) < 90000; };
   const ratio = s => s.orientation === 'portrait' ? 'Vertical · 9:16' : 'Horizontal · 16:9';
-  const thumb = (m, cls = '', fit = 'cover') => m.type === 'video'
-    ? `<video class="${cls}" style="object-fit:${fit}" src="${esc(srcs[m.id])}#t=0.1" muted playsinline preload="metadata"></video>`
-    : `<img class="${cls}" style="object-fit:${fit}" src="${esc(srcs[m.id])}" alt="" loading="lazy">`;
+  /* Lists show a small saved picture for a video, so browsing never downloads the video itself. */
+  const thumb = (m, cls = '', fit = 'cover') => m.type === 'video' && !m.thumb
+    ? `<i class="noposter ${cls}">▶</i>`
+    : `<img class="${cls}" style="object-fit:${fit}" src="${esc(m.type === 'video' ? m.thumb : srcs[m.id])}" alt="" loading="lazy">`;
+  const player = m => `<video class="preview" src="${esc(srcs[m.id])}" ${m.thumb ? `poster="${esc(m.thumb)}"` : ''} controls muted playsinline preload="none"></video>`;
   const fmt = d => new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const local = iso => { if (!iso) return ''; const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
   function status(i) {
@@ -686,7 +689,7 @@
 
   function itemForm(i) {
     const m = media(i.media_id);
-    const el = sheet('Edit Content', `${m.type === 'video' ? `<video class="preview" src="${esc(srcs[m.id])}" controls muted playsinline></video>` : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
+    const el = sheet('Edit Content', `${m.type === 'video' ? player(m) : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
       <div class="group" style="margin-top:14px"><div class="row"><label for="on" class="grow">Enabled</label><input id="on" class="switch" type="checkbox" ${i.enabled ? 'checked' : ''}></div></div>
       ${scheduleHTML(i)}<button class="filled" id="save">Save</button>
       <div class="group" style="margin-top:24px"><button class="row destructive" id="rm">Remove from Screen</button></div>`);
@@ -725,7 +728,7 @@
   function mediaSheet(m) {
     const screens = db.screens.slice().sort((a, b) => a.name.localeCompare(b.name));
     const used = db.items.filter(i => i.media_id === m.id).length;
-    const el = sheet('File', `${m.type === 'video' ? `<video class="preview" src="${esc(srcs[m.id])}" controls muted playsinline></video>` : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
+    const el = sheet('File', `${m.type === 'video' ? player(m) : `<img class="preview" src="${esc(srcs[m.id])}" alt="">`}
       <p class="note">${esc(m.name)} · ${m.width}×${m.height} · ${(m.size / 1048576).toFixed(1)} MB</p>
       ${folders().length ? `<div class="group" style="margin-top:12px"><div class="row"><label for="folder">Folder</label><select id="folder"><option value="">None</option>${folders().map(f => `<option value="${f.id}" ${f.id === m.folder_id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div></div>` : ''}
       ${screens.length ? `<h2>Add to screens</h2>${groupedPicks()}${scheduleHTML(blank())}<button class="filled" id="save">Add to Screens</button>` : '<p class="note">Add a screen first.</p>'}
@@ -753,7 +756,7 @@
     (function step() {
       if (!el.isConnected || !list.length) return;
       const i = list[n++ % list.length], m = media(i.media_id);
-      $('#pv', el).innerHTML = thumb(m, '', i.fit);
+      $('#pv', el).innerHTML = m.type === 'video' ? `<video style="object-fit:${i.fit}" muted playsinline></video>` : thumb(m, '', i.fit);
       const v = $('#pv video', el);
       if (v) { v.src = srcs[m.id]; v.onended = step; v.play().catch(() => setTimeout(step, 5000)); }
       else setTimeout(step, i.duration * 1000);
@@ -777,6 +780,44 @@
       el.src = url;
     });
   }
+  /* The first frame of a video as a small JPEG. */
+  function frame(src) {
+    return new Promise((ok, no) => {
+      const v = document.createElement('video');
+      const end = (blob) => { clearTimeout(limit); v.onerror = v.onloadeddata = v.onseeked = null; v.removeAttribute('src'); v.load(); blob ? ok(blob) : no(new Error('No picture')); };
+      const limit = setTimeout(end, 45000);
+      const draw = () => {
+        const k = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
+        c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+        try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); c.toBlob(end, 'image/jpeg', 0.7); }
+        catch (e) { end(); }
+      };
+      v.muted = true; v.playsInline = true; v.preload = 'auto';
+      if (!src.startsWith('blob:')) v.crossOrigin = 'anonymous';
+      v.onerror = () => end();
+      v.onloadeddata = () => { v.onloadeddata = null; v.pause(); v.onseeked = draw; v.currentTime = Math.min(0.1, v.duration / 2); };
+      v.src = src;
+      v.play().catch(() => {});
+    });
+  }
+  /* Videos uploaded before pictures existed get one, once, one at a time. */
+  const tried = new Set();
+  let making = false;
+  async function makeThumbs() {
+    if (making) return;
+    making = true;
+    let made = 0, m;
+    while ((m = db.media.find(x => x.type === 'video' && !x.thumb && !tried.has(x.id)))) {
+      tried.add(m.id);
+      try {
+        const src = srcs[m.id];
+        await api.saveThumb(m, await frame(src.startsWith('blob:') ? src : src + '?poster=1'));
+        made++;
+      } catch (e) { /* tried again the next time the app opens */ }
+    }
+    making = false;
+    if (made) await reload();
+  }
   function pickFiles(after, folder) {
     const input = $('#file');
     input.value = '';
@@ -792,7 +833,7 @@
     for (const f of files) {
       n++;
       const show = p => { clearTimeout(tt); t.textContent = `Uploading ${n} of ${files.length} · ${Math.round(p * 100)}%`; t.classList.add('on'); };
-      try { show(0); if (f.type.startsWith('video') && f.size <= 52428800 && await isHEVC(f)) throw new Error(f.name + ' is HEVC (H.265), which many TVs can’t play. Export it as MP4 H.264 and upload again.'); const meta = await probe(f); const row = await api.upload(f, folder ? { ...meta, folder_id: folder } : meta, show); srcs[row.id] = await api.mediaSrc(row); done.push(row); }
+      try { show(0); if (f.type.startsWith('video') && f.size <= 52428800 && await isHEVC(f)) throw new Error(f.name + ' is HEVC (H.265), which many TVs can’t play. Export it as MP4 H.264 and upload again.'); const meta = await probe(f); const row = await api.upload(f, folder ? { ...meta, folder_id: folder } : meta, show); srcs[row.id] = await api.mediaSrc(row); if (row.type === 'video') { tried.add(row.id); const url = URL.createObjectURL(f); try { await api.saveThumb(row, await frame(url)); } catch (e) { tried.delete(row.id); } URL.revokeObjectURL(url); } done.push(row); }
       catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 2500)); }
     }
     await reload();

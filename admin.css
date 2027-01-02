@@ -99,6 +99,8 @@ button.row:active{background:var(--fill)}
 .order{display:flex;flex-direction:column}.order button{color:var(--blue);width:32px;height:28px}.order button:disabled{color:var(--sec);opacity:.35}
 .tiles{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}
 .tile{position:relative;height:140px;width:calc(140px * var(--ar,1));max-width:100%;flex:none;background:var(--fill);border-radius:18px;overflow:hidden}
+.noposter{display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#1c1c1e;color:#8e8e93;font-style:normal}
+.thumb.noposter{width:64px;height:52px}
 .tile img,.tile video{width:100%;height:100%;object-fit:contain!important;pointer-events:none}
 .tile span{position:absolute;left:8px;bottom:8px;white-space:nowrap;font-size:11px;color:#fff;background:rgba(0,0,0,.6);border-radius:4px;padding:1px 5px}
 .tile[aria-pressed=true]{outline:3px solid var(--blue);outline-offset:-3px}
