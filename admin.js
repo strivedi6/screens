@@ -243,7 +243,6 @@
     const offline = screens.length - up;
     const state = syncError ? 'Sync failed' : !screens.length ? 'No screens yet' : offline ? `${offline} of ${screens.length} screens offline` : 'All Screens Online';
     const stat = (id, label, value, sub, warn) => `<button class="stat ${warn ? 'warn' : ''}" data-stat="${id}"><span>${label}</span><b>${value}</b><span>${sub}</span></button>`;
-    const recent = newest(db.media).slice(0, 4);
     const p = page(topbar('Home') + `
       <div class="welcome"><b>${hello}, ${esc(firstName())}</b><span>${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
       ${alerts.length ? `<h2>Needs attention</h2><div class="group">${alerts.map((a, n) => `<button class="row alert ${a.bad ? 'bad' : ''}" data-alert="${n}"><i>!</i><span class="grow"><b>${esc(a.title)}</b><span class="sub">${esc(a.text)}</span></span><span class="chev">›</span></button>`).join('')}</div>` : ''}
@@ -252,7 +251,6 @@
         ${stat('library', 'Media', db.media.length, db.media.length === 1 ? 'file' : 'files')}
         ${stat('storage', 'Storage', mb(used), 'of 1 GB', used / LIMIT >= 0.8)}</div>
       <h2>Quick actions</h2><div class="buttons two"><button class="filled" id="qadd">Add Content</button><button class="filled tinted" id="qman">Manage Screens</button></div>
-      <h2>Recent content</h2>${recent.length ? tiles(recent) : '<p class="note">Nothing uploaded yet.</p>'}
       <h2>System status</h2><div class="group"><div class="row"><span class="dot ${syncError || offline ? 'used' : screens.length ? 'on' : ''}"></span><span class="grow"><b>${state}</b><span class="sub">Last synchronized ${lastSync ? clock(lastSync) : 'never'}</span></span></div></div>`);
     $$('[data-alert]', p).forEach(b => b.onclick = () => {
       const a = alerts[b.dataset.alert];
@@ -265,7 +263,6 @@
       if (k !== 'storage') return go(k);
       tab = 'settings'; openSetting = 'storage'; buzz(); render();
     });
-    $$('.tile', p).forEach(t => t.onclick = () => mediaSheet(media(t.dataset.id)));
     $('#qman', p).onclick = () => go('screens');
     $('#qadd', p).onclick = () => {
       if (!screens.length) { go('screens'); return screenForm(); }
